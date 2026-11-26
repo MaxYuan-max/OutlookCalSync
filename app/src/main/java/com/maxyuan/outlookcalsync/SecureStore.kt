@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.time.LocalDate
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -26,10 +27,6 @@ class SecureStore(context: Context) {
     var refreshToken: String
         get() = prefs.getString("rt", null)?.let { decrypt(it) } ?: ""
         set(v) = prefs.edit().putString("rt", encrypt(v.trim())).apply()
-
-    var calendarId: Long
-        get() = prefs.getLong("calId", -1L)
-        set(v) = prefs.edit().putLong("calId", v).apply()
 
     var lastResult: String
         get() = prefs.getString("last", "") ?: ""
@@ -78,6 +75,36 @@ class SecureStore(context: Context) {
     var ringReminder: Boolean
         get() = prefs.getBoolean("ring", true)
         set(v) = prefs.edit().putBoolean("ring", v).apply()
+
+    var eveningReminderEnabled: Boolean
+        get() = prefs.getBoolean("eveningReminder", true)
+        set(v) = prefs.edit().putBoolean("eveningReminder", v).apply()
+
+    var eveningReminderMinute: Int
+        get() = prefs.getInt("eveningReminderMinute", DEFAULT_EVENING_REMINDER_MINUTE)
+            .takeIf { it in 0 until 24 * 60 } ?: DEFAULT_EVENING_REMINDER_MINUTE
+        set(v) = prefs.edit().putInt("eveningReminderMinute", v.coerceIn(0, 24 * 60 - 1)).apply()
+
+    var eveningReminderHandledDate: LocalDate?
+        get() = prefs.getString("eveningReminderHandledDate", null)?.let {
+            runCatching { LocalDate.parse(it) }.getOrNull()
+        }
+        set(v) = prefs.edit().putString("eveningReminderHandledDate", v?.toString()).apply()
+
+    /** 默认只按来源分日历；打开后可在每个来源内部按 Outlook 分类细分。 */
+    var splitByCategory: Boolean
+        get() = prefs.getBoolean("splitByCategory", false)
+        set(v) = prefs.edit().putBoolean("splitByCategory", v).apply()
+
+    /** 要同步的 Outlook 日历 id 集合。首次同步时初始化为“属于自己的全部日历”。 */
+    var selectedCalendarIds: Set<String>
+        get() = prefs.getStringSet("calSelected", null)?.let(::HashSet) ?: emptySet()
+        set(v) = prefs.edit().putStringSet("calSelected", HashSet(v)).apply()
+
+    /** 上次见过的日历 id, 用来发现新建的日历并按规则自动勾选。 */
+    var knownCalendarIds: Set<String>
+        get() = prefs.getStringSet("calKnown", null)?.let(::HashSet) ?: emptySet()
+        set(v) = prefs.edit().putStringSet("calKnown", HashSet(v)).apply()
 
     var failureState: FailureState
         get() = FailureState(prefs.getInt("failCount", 0), prefs.getString("failKey", "") ?: "")

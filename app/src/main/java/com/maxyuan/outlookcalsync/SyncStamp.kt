@@ -7,8 +7,12 @@ package com.maxyuan.outlookcalsync
  * 响铃开关是本地设置, 不来自 Outlook, 单独带上, 这样切换开关后已有事件也会被重写。
  * changeKey 缺失时退回 lastModified + 提醒分钟数。
  */
-fun syncStamp(e: OutlookEvent, ring: Boolean): String {
+fun eventTimeZone(isAllDay: Boolean, localTimeZoneId: String): String =
+    if (isAllDay) "UTC" else localTimeZoneId
+
+fun syncStamp(e: OutlookEvent, ring: Boolean, localTimeZoneId: String = "UTC"): String {
     val base = if (e.changeKey.isNotEmpty()) "ck=${e.changeKey}"
     else "lm=${e.lastModified}|rem=${e.reminderMinutes ?: "off"}"
-    return "$base|ring=${if (ring) 1 else 0}"
+    val tz = eventTimeZone(e.isAllDay, localTimeZoneId)
+    return "$base|ring=${if (ring) 1 else 0}|tz=$tz"
 }

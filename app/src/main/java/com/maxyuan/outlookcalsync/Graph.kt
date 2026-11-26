@@ -6,14 +6,16 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneOffset
 
 /**
  * [needsUser] = true: 重试没有意义, 需要用户处理 (token 失效、权限、配置缺失)。
  * false: 网络/服务端的暂时性问题, 会自己恢复。
  */
-class GraphException(message: String, val needsUser: Boolean = false) : Exception(message)
+class GraphException(
+    message: String,
+    val needsUser: Boolean = false,
+    val statusCode: Int = 0,
+) : Exception(message)
 
 data class OutlookEvent(
     val id: String,
@@ -29,6 +31,20 @@ data class OutlookEvent(
     val response: String,
     val lastModified: String,
     val changeKey: String,
+    /** Outlook 的分类标签，用于把事件分到不同的本地日历。 */
+    val categories: List<String> = emptyList(),
+    /** 来源日历 id 的短哈希, 用于区分同一个事件出现在不同日历里。 */
+    val calHash: String = "",
+)
+
+/** Outlook 里的一个日历。 */
+data class OutlookCalendar(
+    val id: String,
+    val name: String,
+    val displayName: String,
+    val ownerAddress: String,
+    val isDefault: Boolean,
+    val canEdit: Boolean,
 )
 
 class GraphClient(
@@ -60,9 +76,10 @@ class GraphClient(
         if (code != 200 || json == null) {
             // 4xx 是凭据/配置被拒 (invalid_grant 等), 需要用户处理; 429/5xx 是服务端暂时问题
             throw GraphException("换取 token 失败 (HTTP $code): ${failureDetail(resp)}",
-                needsUser = code in 400..499 && code != 429 && code != 408)
+                needsUser = code in 400..499 && code != 429 && code != 408,
+                statusCode = code)
         }
-        val rotated = json.optString("refresh_token").takeIf { it.isNotEmpty() }
+        val rotated = json.optNonNullString("refresh_token").takeIf { it.isNotEmpty() }
         rotated?.let { store.refreshToken = it }
         return json.getString("access_token")
     }
@@ -71,57 +88,74 @@ class GraphClient(
         const val PAGE_SIZE = 50
     }
 
-    fun fetchEvents(token: String, backDays: Int, aheadDays: Int): List<OutlookEvent> {
-        val today = LocalDate.now(ZoneOffset.UTC)
-        val start = today.minusDays(backDays.toLong()).atStartOfDay().toInstant(ZoneOffset.UTC)
-        val end = today.plusDays(aheadDays.toLong()).atStartOfDay().toInstant(ZoneOffset.UTC)
-        val select = "id,iCalUId,subject,start,end,isAllDay,isCancelled,location," +
+    /** 列出该账号下所有日历（含别人共享给你的）。只读，同一账号 scope 已覆盖。 */
+    fun fetchCalendars(token: String): List<OutlookCalendar> = listOutlookCalendars { url ->
+        request(url, authToken = token)
+    }
+
+    fun fetchEvents(
+        token: String,
+        calendarId: String,
+        start: Instant,
+        end: Instant,
+        calendarName: String = "",
+    ): List<OutlookEvent> {
+        val select = "id,iCalUId,subject,start,end,isAllDay,isCancelled,location,categories," +
             "isReminderOn,reminderMinutesBeforeStart,showAs,responseStatus,lastModifiedDateTime,changeKey,organizer,onlineMeeting"
-        var url: String? = "https://graph.microsoft.com/v1.0/me/calendarView" +
+        var url: String? = "https://graph.microsoft.com/v1.0/me/calendars/${enc(calendarId)}/calendarView" +
             "?startDateTime=${enc(start.toString())}&endDateTime=${enc(end.toString())}" +
             "&\$select=${enc(select)}&\$top=$PAGE_SIZE"
 
         val out = ArrayList<OutlookEvent>()
         var pages = 0
+        val cHash = sourceCalendarHash(calendarId)
+        val calLabel = if (calendarName.isNotEmpty()) "「$calendarName」" else ""
         while (url != null) {
-            if (++pages > 200) throw GraphException("分页异常: 超过 200 页")
+            if (++pages > 200) throw GraphException("分页异常: 日历${calLabel}超过 200 页")
             val resp = request(url, headers = mapOf("Prefer" to "outlook.timezone=\"UTC\""),
                 authToken = token)
             if (resp.code != 200) throw GraphException(
-                "读取日历失败 (HTTP ${resp.code}) 第 $pages 页: ${failureDetail(resp)}",
-                needsUser = resp.code == 401 || resp.code == 403)
+                "读取日历${calLabel}失败 (HTTP ${resp.code}) 第 $pages 页: ${failureDetail(resp)}",
+                needsUser = resp.code == 401 || resp.code == 403,
+                statusCode = resp.code)
             val json = JSONObject(resp.body)
             val arr: JSONArray = json.getJSONArray("value")
-            for (i in 0 until arr.length()) parse(arr.getJSONObject(i))?.let(out::add)
-            url = json.optString("@odata.nextLink").takeIf { it.isNotEmpty() }
+            for (i in 0 until arr.length()) parse(arr.getJSONObject(i), cHash)?.let(out::add)
+            url = json.optNonNullString("@odata.nextLink").takeIf { it.isNotBlank() }
         }
         return out
     }
 
-    private fun parse(o: JSONObject): OutlookEvent? {
+    private fun parse(o: JSONObject, calendarHash: String = ""): OutlookEvent? {
         if (o.optBoolean("isCancelled")) return null
         val allDay = o.optBoolean("isAllDay")
         val desc = buildList {
-            o.optJSONObject("organizer")?.optJSONObject("emailAddress")?.optString("name")
+            o.optJSONObject("organizer")?.optJSONObject("emailAddress")?.optNonNullString("name")
                 ?.takeIf { it.isNotEmpty() }?.let { add("Organizer: $it") }
-            o.optJSONObject("onlineMeeting")?.optString("joinUrl")
+            o.optJSONObject("onlineMeeting")?.optNonNullString("joinUrl")
                 ?.takeIf { it.isNotEmpty() }?.let { add("Join: $it") }
         }.joinToString("\n")
         return OutlookEvent(
             id = o.getString("id"),
-            iCalUId = o.optString("iCalUId").ifEmpty { o.getString("id") },
-            subject = o.optString("subject").ifEmpty { "(无标题)" },
+            iCalUId = o.optNonNullString("iCalUId").ifEmpty { o.getString("id") },
+            subject = o.optNonNullString("subject").ifEmpty { "(无标题)" },
             startMillis = utcMillis(o.getJSONObject("start").getString("dateTime")),
             endMillis = utcMillis(o.getJSONObject("end").getString("dateTime")),
             isAllDay = allDay,
-            location = o.optJSONObject("location")?.optString("displayName") ?: "",
+            location = o.optJSONObject("location")?.optNonNullString("displayName") ?: "",
             description = desc,
             reminderMinutes = if (o.optBoolean("isReminderOn") && !o.isNull("reminderMinutesBeforeStart"))
                 o.getInt("reminderMinutesBeforeStart") else null,
-            showAs = o.optString("showAs"),
-            response = o.optJSONObject("responseStatus")?.optString("response") ?: "",
-            lastModified = o.optString("lastModifiedDateTime"),
-            changeKey = o.optString("changeKey"),
+            showAs = o.optNonNullString("showAs"),
+            response = o.optJSONObject("responseStatus")?.optNonNullString("response") ?: "",
+            lastModified = o.optNonNullString("lastModifiedDateTime"),
+            changeKey = o.optNonNullString("changeKey"),
+            categories = o.optJSONArray("categories")?.let { arr ->
+                (0 until arr.length()).mapNotNull {
+                    if (arr.isNull(it)) null else arr.optString(it).takeIf { s -> s.isNotBlank() }
+                }
+            } ?: emptyList(),
+            calHash = calendarHash,
         )
     }
 
@@ -207,6 +241,40 @@ class GraphClient(
 }
 
 data class HttpResult(val code: Int, val body: String, val requestId: String, val retryAfterSeconds: Long? = null)
+
+private fun JSONObject.optNonNullString(name: String): String =
+    if (isNull(name)) "" else optString(name)
+
+/** Graph 的 calendar 资源使用 name，而不是 displayName。按服务器返回的链接分页。 */
+internal fun listOutlookCalendars(fetchPage: (String) -> HttpResult): List<OutlookCalendar> {
+    var url: String? = "https://graph.microsoft.com/v1.0/me/calendars"
+    val out = ArrayList<OutlookCalendar>()
+    var pages = 0
+    while (url != null) {
+        if (++pages > 10) throw GraphException("分页异常: 日历列表超过 10 页")
+        val resp = fetchPage(url)
+        if (resp.code != 200) throw GraphException(
+            "列出日历失败 (HTTP ${resp.code}): ${failureDetail(resp)}",
+            needsUser = resp.code == 401 || resp.code == 403,
+            statusCode = resp.code)
+        val json = JSONObject(resp.body)
+        val items = json.getJSONArray("value")
+        for (i in 0 until items.length()) {
+            val calendar = items.getJSONObject(i)
+            val name = calendar.optNonNullString("name")
+            out += OutlookCalendar(
+                id = calendar.getString("id"),
+                name = name,
+                displayName = name.ifBlank { "(未命名日历)" },
+                ownerAddress = calendar.optJSONObject("owner")?.optNonNullString("address") ?: "",
+                isDefault = calendar.optBoolean("isDefaultCalendar"),
+                canEdit = calendar.optBoolean("canEdit", true),
+            )
+        }
+        url = json.optNonNullString("@odata.nextLink").takeIf { it.isNotBlank() }
+    }
+    return out
+}
 
 /** 只保留结构化错误码和 request-id；不把原始响应、错误描述或用户资料写进状态栏和通知。 */
 internal fun failureDetail(r: HttpResult): String {

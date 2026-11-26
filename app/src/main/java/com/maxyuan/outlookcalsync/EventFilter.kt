@@ -4,7 +4,7 @@ import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
 
-/** 每天的一个时间窗口, 事件开始时间落在 [start, end) 内就会被跳过。start > end 表示跨午夜。 */
+/** 每天的一个半开时间窗口。start > end 表示跨午夜。 */
 data class DailyWindow(val start: LocalTime, val end: LocalTime) {
     fun contains(t: LocalTime) =
         if (start <= end) t >= start && t < end else t >= start || t < end
@@ -28,12 +28,17 @@ data class FilterRules(
     val skipWindows: List<DailyWindow>,
     val skipFree: Boolean = false,
 ) {
-    /** 返回被跳过的原因, 不跳过则返回 null。全天事件不参与时间窗口过滤。 */
-    fun reason(e: OutlookEvent, zone: ZoneId = ZoneId.systemDefault()): String? {
-        if (skipDeclined && e.response == "declined") return "declined"
-        if (skipOof && e.showAs == "oof") return "oof"
-        if (skipFree && e.showAs == "free") return "free"
-        if (!e.isAllDay && skipWindows.isNotEmpty()) {
+    /** 时间段只过滤非「忙」的定时事件；其它规则仍可独立跳过事件。 */
+    fun reason(
+        e: OutlookEvent,
+        zone: ZoneId = ZoneId.systemDefault(),
+        isDefaultCalendar: Boolean = true,
+    ): String? {
+        if (!isDefaultCalendar) return null
+        if (skipDeclined && e.response.equals("declined", ignoreCase = true)) return "declined"
+        if (skipOof && e.showAs.equals("oof", ignoreCase = true)) return "oof"
+        if (skipFree && e.showAs.equals("free", ignoreCase = true)) return "free"
+        if (!e.isAllDay && !e.showAs.equals("busy", ignoreCase = true) && skipWindows.isNotEmpty()) {
             val local = Instant.ofEpochMilli(e.startMillis).atZone(zone).toLocalTime()
             if (skipWindows.any { it.contains(local) }) return "window"
         }

@@ -13,7 +13,7 @@ class EventFilterTest {
 
     private fun ev(
         hourLocal: Int, minute: Int = 0, response: String = "accepted",
-        showAs: String = "busy", allDay: Boolean = false,
+        showAs: String = "tentative", allDay: Boolean = false,
     ): OutlookEvent {
         val start = LocalDate.of(2026, 11, 13).atTime(hourLocal, minute).atZone(sh).toInstant().toEpochMilli()
         return OutlookEvent("id", "uid", "t", start, start + 3_600_000, allDay, "", "", null, showAs, response, "", "")
@@ -55,7 +55,27 @@ class EventFilterTest {
         val r = FilterRules(false, true, listOf(DailyWindow.parse("12:00-13:00")!!), skipFree = true)
         assertEquals("oof", r.reason(ev(12, showAs = "oof"), sh))
         assertEquals("free", r.reason(ev(12, showAs = "free"), sh))
-        assertEquals("window", r.reason(ev(12, showAs = "busy"), sh))
+        assertEquals("window", r.reason(ev(12, showAs = "tentative"), sh))
+        assertNull(r.reason(ev(12, showAs = "busy"), sh))
+    }
+
+    @Test fun busyEventsAreKeptEvenInsideAWindow() {
+        val r = rules(w = arrayOf("12:00-13:00", "22:00-07:00"))
+        assertNull(r.reason(ev(12, 30, showAs = "busy"), sh))
+        assertNull(r.reason(ev(23, 15, showAs = "Busy"), sh))
+        assertNull(r.reason(ev(6, 0, showAs = "busy"), sh))
+    }
+
+    @Test fun nonBusyEventsStillMatchTimeWindows() {
+        val r = rules(w = arrayOf("12:00-13:00"))
+        for (state in listOf("tentative", "free", "oof", "workingElsewhere", "unknown")) {
+            assertEquals("window", r.reason(ev(12, 30, showAs = state), sh))
+        }
+    }
+
+    @Test fun busyEventsCanStillBeSkippedForOtherReasons() {
+        val r = rules(d = true, w = arrayOf("12:00-13:00"))
+        assertEquals("declined", r.reason(ev(12, 30, response = "declined", showAs = "busy"), sh))
     }
 
     @Test fun windowIsHalfOpen() {
@@ -100,5 +120,18 @@ class EventFilterTest {
         val e = ev(12, response = "declined", showAs = "oof")
         assertEquals("declined", rules(true, true, "12:00-13:00").reason(e, sh))
         assertTrue(rules(false, false).reason(e, sh) == null)
+    }
+
+    @Test fun nonDefaultCalendarsBypassAllFilterRules() {
+        val r = FilterRules(
+            skipDeclined = true,
+            skipOof = true,
+            skipWindows = listOf(DailyWindow.parse("12:00-13:00")!!),
+            skipFree = true,
+        )
+        assertNull(r.reason(ev(12, response = "declined", showAs = "free"), sh, isDefaultCalendar = false))
+        assertNull(r.reason(ev(12, showAs = "oof"), sh, isDefaultCalendar = false))
+        assertNull(r.reason(ev(12, showAs = "free"), sh, isDefaultCalendar = false))
+        assertNull(r.reason(ev(12, showAs = "tentative"), sh, isDefaultCalendar = false))
     }
 }

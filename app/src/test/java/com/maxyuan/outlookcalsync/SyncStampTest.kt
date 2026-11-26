@@ -44,4 +44,14 @@ class SyncStampTest {
     @Test fun fallbackAndChangeKeyStampsDiffer() {
         assertNotEquals(syncStamp(ev(changeKey = "CK1"), true), syncStamp(ev(changeKey = ""), true))
     }
+
+    @Test fun timedEventUsesLocalTimeZoneWhileAllDayKeepsUtc() {
+        val timed = ev()
+        val allDay = timed.copy(isAllDay = true)
+
+        assertEquals("Asia/Shanghai", eventTimeZone(false, "Asia/Shanghai"))
+        assertEquals("UTC", eventTimeZone(true, "Asia/Shanghai"))
+        assertNotEquals(syncStamp(timed, true, "UTC"), syncStamp(timed, true, "Asia/Shanghai"))
+        assertEquals(syncStamp(allDay, true, "UTC"), syncStamp(allDay, true, "Asia/Shanghai"))
+    }
 }

@@ -57,19 +57,70 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val today = LocalDate.now(ZoneOffset.UTC)
             val back = store.windowBackDays
             val ahead = store.windowAheadDays
-            val all = client.fetchEvents(token, back, ahead)
+            val winStartInstant = today.minusDays(back.toLong()).atStartOfDay().toInstant(ZoneOffset.UTC)
+            val winEndInstant = today.plusDays(ahead.toLong()).atStartOfDay().toInstant(ZoneOffset.UTC)
+            val winStart = winStartInstant.toEpochMilli()
+            val winEnd = winEndInstant.toEpochMilli()
+
+            // 每次同步都重新列出日历, 以便发现新建的日历并按规则自动勾选。
+            val calendars = client.fetchCalendars(token)
+            // 列表为空时直接中止, 否则会把手机里已有事件全部删掉。
+            if (calendars.isEmpty()) throw GraphException("账号下没有可访问的日历", needsUser = false)
+            val selection = resolveAndSaveSelection(store, calendars)
+
+            if (selection.selected.isEmpty()) {
+                store.lastResult = "${now()} 未选择任何日历，未同步"
+                recordSuccess(store)
+                return Result.success()
+            }
             val rules = store.filterRules()
-            val skipped = all.groupingBy { rules.reason(it) }.eachCount()
-            val events = all.filter { rules.reason(it) == null }
-            val winStart = today.minusDays(back.toLong()).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
-            val winEnd = today.plusDays(ahead.toLong()).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
+            val events = ArrayList<OutlookEvent>()
+            val skipped = HashMap<String, Int>()
+            val succeededSources = ArrayList<OutlookCalendar>()
+            val failures = ArrayList<CalendarFailure>()
+            for (cal in selection.selected) {
+                checkCancelled()
+                try {
+                    val fetched = client.fetchEvents(token, cal.id, winStartInstant, winEndInstant, cal.displayName)
+                    succeededSources += cal
+                    for (event in fetched) {
+                        val reason = rules.reason(event, isDefaultCalendar = cal.isDefault)
+                        if (reason == null) {
+                            events += event
+                        } else {
+                            skipped[reason] = (skipped[reason] ?: 0) + 1
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: GraphException) {
+                    if (e.statusCode == 401) throw e
+                    failures += CalendarFailure(e.message ?: "读取日历「${cal.displayName}」失败", e.needsUser)
+                } catch (e: Exception) {
+                    val detail = if (e is JSONException) "服务返回的数据格式异常" else "${e.javaClass.simpleName}: ${e.message}"
+                    failures += CalendarFailure("读取日历「${cal.displayName}」失败: $detail", needsUser = false)
+                }
+            }
+            if (succeededSources.isEmpty()) {
+                val msg = failures.joinToString("; ") { it.message }
+                throw GraphException(msg, needsUser = failures.any { it.needsUser })
+            }
             checkCancelled()
-            val s = CalendarWriter(applicationContext, store).sync(events, winStart, winEnd)
-            val filtered = skipped.filterKeys { it != null }
-            val filterText = if (filtered.isEmpty()) "" else
-                ", 已过滤 ${filtered.values.sum()} (拒绝 ${filtered["declined"] ?: 0}/外出 ${filtered["oof"] ?: 0}/" +
-                    "空闲 ${filtered["free"] ?: 0}/时段 ${filtered["window"] ?: 0})"
-            store.lastResult = "${now()} 成功: 写入 ${events.size} 条, 新增 ${s.added}, 更新 ${s.updated}, " +
+            val s = CalendarWriter(applicationContext, store).sync(succeededSources, events, winStart, winEnd)
+            val filterText = if (skipped.isEmpty()) "" else
+                ", 已过滤 ${skipped.values.sum()} (拒绝 ${skipped["declined"] ?: 0}/外出 ${skipped["oof"] ?: 0}/" +
+                    "空闲 ${skipped["free"] ?: 0}/时段 ${skipped["window"] ?: 0})"
+            if (failures.isNotEmpty()) {
+                val failSummary = failures.joinToString("; ") { it.message }
+                val needsUser = failures.any { it.needsUser }
+                store.lastResult = "${now()} 部分成功 (${succeededSources.size}/${selection.selected.size} 个日历): " +
+                    "写入 ${events.size} 条, 新增 ${s.added}, 更新 ${s.updated}, 删除 ${s.deleted}, 无变化 ${s.unchanged}$filterText; " +
+                    "失败: $failSummary"
+                recordFailure(store, needsUser, failSummary)
+                return if (needsUser) Result.failure() else retryIfEnabled(store)
+            }
+            val calPrefix = if (succeededSources.size > 1) "${succeededSources.size} 个日历, " else ""
+            store.lastResult = "${now()} 成功: ${calPrefix}写入 ${events.size} 条, 新增 ${s.added}, 更新 ${s.updated}, " +
                 "删除 ${s.deleted}, 无变化 ${s.unchanged}$filterText"
             recordSuccess(store)
             Result.success()
@@ -114,13 +165,36 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
     private fun now() = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
 
+    private data class CalendarFailure(val message: String, val needsUser: Boolean)
+
     companion object {
         private val syncLock = Mutex()
+        private val selectionLock = Any()
         private const val PERIODIC = "outlook_periodic"
         private const val ONCE = "outlook_once"
         private const val AUTOMATIC = "automatic"
 
         private val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+
+        internal suspend fun <T> withSyncLock(block: suspend () -> T): T = syncLock.withLock { block() }
+
+        internal fun resolveAndSaveSelection(
+            store: SecureStore,
+            calendars: List<OutlookCalendar>,
+        ): CalendarSelection.Result = synchronized(selectionLock) {
+            val selection = CalendarSelection.resolve(calendars, store.selectedCalendarIds, store.knownCalendarIds)
+            store.selectedCalendarIds = selection.selectedIds
+            store.knownCalendarIds = selection.knownIds
+            selection
+        }
+
+        internal fun updateSelectedCalendar(store: SecureStore, calendarId: String, checked: Boolean): Set<String> =
+            synchronized(selectionLock) {
+                val cur = store.selectedCalendarIds.toMutableSet()
+                if (checked) cur += calendarId else cur -= calendarId
+                store.selectedCalendarIds = cur
+                cur
+            }
 
         fun setInterval(ctx: Context, minutes: Int) {
             if (AutoSyncPolicy.normalizeInterval(minutes) == AutoSyncPolicy.NONE) {
