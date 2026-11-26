@@ -81,7 +81,9 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             for (cal in selection.selected) {
                 checkCancelled()
                 try {
-                    val fetched = client.fetchEvents(token, cal.id, winStartInstant, winEndInstant, cal.displayName)
+                    val fetched = client.fetchEvents(
+                        token, cal.id, winStartInstant, winEndInstant, cal.displayName, cal.isDefault,
+                    )
                     succeededSources += cal
                     for (event in fetched) {
                         val reason = rules.reason(event, isDefaultCalendar = cal.isDefault)

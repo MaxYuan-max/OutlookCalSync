@@ -14,5 +14,5 @@ fun syncStamp(e: OutlookEvent, ring: Boolean, localTimeZoneId: String = "UTC"): 
     val base = if (e.changeKey.isNotEmpty()) "ck=${e.changeKey}"
     else "lm=${e.lastModified}|rem=${e.reminderMinutes ?: "off"}"
     val tz = eventTimeZone(e.isAllDay, localTimeZoneId)
-    return "$base|ring=${if (ring) 1 else 0}|tz=$tz"
+    return "$base|ring=${if (ring) 1 else 0}|tz=$tz|v=4"
 }

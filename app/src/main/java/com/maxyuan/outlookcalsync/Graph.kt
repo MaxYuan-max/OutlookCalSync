@@ -99,9 +99,11 @@ class GraphClient(
         start: Instant,
         end: Instant,
         calendarName: String = "",
+        isDefaultCalendar: Boolean = true,
     ): List<OutlookEvent> {
         val select = "id,iCalUId,subject,start,end,isAllDay,isCancelled,location,categories," +
-            "isReminderOn,reminderMinutesBeforeStart,showAs,responseStatus,lastModifiedDateTime,changeKey,organizer,onlineMeeting"
+            "isReminderOn,reminderMinutesBeforeStart,showAs,responseStatus,lastModifiedDateTime,changeKey,organizer,onlineMeeting" +
+            if (isDefaultCalendar) "" else ",body"
         var url: String? = "https://graph.microsoft.com/v1.0/me/calendars/${enc(calendarId)}/calendarView" +
             "?startDateTime=${enc(start.toString())}&endDateTime=${enc(end.toString())}" +
             "&\$select=${enc(select)}&\$top=$PAGE_SIZE"
@@ -110,9 +112,11 @@ class GraphClient(
         var pages = 0
         val cHash = sourceCalendarHash(calendarId)
         val calLabel = if (calendarName.isNotEmpty()) "「$calendarName」" else ""
+        val prefer = if (isDefaultCalendar) "outlook.timezone=\"UTC\""
+        else "outlook.timezone=\"UTC\", outlook.body-content-type=\"text\""
         while (url != null) {
             if (++pages > 200) throw GraphException("分页异常: 日历${calLabel}超过 200 页")
-            val resp = request(url, headers = mapOf("Prefer" to "outlook.timezone=\"UTC\""),
+            val resp = request(url, headers = mapOf("Prefer" to prefer),
                 authToken = token)
             if (resp.code != 200) throw GraphException(
                 "读取日历${calLabel}失败 (HTTP ${resp.code}) 第 $pages 页: ${failureDetail(resp)}",
@@ -120,30 +124,37 @@ class GraphClient(
                 statusCode = resp.code)
             val json = JSONObject(resp.body)
             val arr: JSONArray = json.getJSONArray("value")
-            for (i in 0 until arr.length()) parse(arr.getJSONObject(i), cHash)?.let(out::add)
+            for (i in 0 until arr.length()) parse(arr.getJSONObject(i), cHash, isDefaultCalendar)?.let(out::add)
             url = json.optNonNullString("@odata.nextLink").takeIf { it.isNotBlank() }
         }
         return out
     }
 
-    private fun parse(o: JSONObject, calendarHash: String = ""): OutlookEvent? {
+    private fun parse(o: JSONObject, calendarHash: String = "", isDefaultCalendar: Boolean = true): OutlookEvent? {
         if (o.optBoolean("isCancelled")) return null
         val allDay = o.optBoolean("isAllDay")
-        val desc = buildList {
-            o.optJSONObject("organizer")?.optJSONObject("emailAddress")?.optNonNullString("name")
-                ?.takeIf { it.isNotEmpty() }?.let { add("Organizer: $it") }
-            o.optJSONObject("onlineMeeting")?.optNonNullString("joinUrl")
-                ?.takeIf { it.isNotEmpty() }?.let { add("Join: $it") }
-        }.joinToString("\n")
+        val organizerName = o.optJSONObject("organizer")?.optJSONObject("emailAddress")?.optNonNullString("name") ?: ""
+        val joinUrl = o.optJSONObject("onlineMeeting")?.optNonNullString("joinUrl") ?: ""
+        val bodyObj = o.optJSONObject("body")
+        val bodyContent = bodyObj?.optNonNullString("content") ?: ""
+        val bodyIsHtml = bodyObj?.optNonNullString("contentType").equals("html", ignoreCase = true)
+        val formatted = EventFormatter.format(
+            rawSubject = o.optNonNullString("subject"),
+            organizerName = organizerName,
+            joinUrl = joinUrl,
+            bodyContent = bodyContent,
+            bodyIsHtml = bodyIsHtml,
+            isDefaultCalendar = isDefaultCalendar,
+        )
         return OutlookEvent(
             id = o.getString("id"),
             iCalUId = o.optNonNullString("iCalUId").ifEmpty { o.getString("id") },
-            subject = o.optNonNullString("subject").ifEmpty { "(无标题)" },
+            subject = formatted.subject,
             startMillis = utcMillis(o.getJSONObject("start").getString("dateTime")),
             endMillis = utcMillis(o.getJSONObject("end").getString("dateTime")),
             isAllDay = allDay,
             location = o.optJSONObject("location")?.optNonNullString("displayName") ?: "",
-            description = desc,
+            description = formatted.description,
             reminderMinutes = if (o.optBoolean("isReminderOn") && !o.isNull("reminderMinutesBeforeStart"))
                 o.getInt("reminderMinutesBeforeStart") else null,
             showAs = o.optNonNullString("showAs"),
