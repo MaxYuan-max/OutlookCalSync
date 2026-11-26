@@ -10,9 +10,21 @@ package com.maxyuan.outlookcalsync
 fun eventTimeZone(isAllDay: Boolean, localTimeZoneId: String): String =
     if (isAllDay) "UTC" else localTimeZoneId
 
-fun syncStamp(e: OutlookEvent, ring: Boolean, localTimeZoneId: String = "UTC"): String {
+fun syncStamp(
+    e: OutlookEvent,
+    reminderMode: ReminderMode,
+    localTimeZoneId: String = "UTC",
+): String {
     val base = if (e.changeKey.isNotEmpty()) "ck=${e.changeKey}"
     else "lm=${e.lastModified}|rem=${e.reminderMinutes ?: "off"}"
     val tz = eventTimeZone(e.isAllDay, localTimeZoneId)
-    return "$base|ring=${if (ring) 1 else 0}|tz=$tz|v=4"
+    val remTag = when (reminderMode) {
+        ReminderMode.SYSTEM_DEFAULT -> "ring=0"
+        ReminderMode.COLOROS_RING -> "ring=1"
+        ReminderMode.SYSTEM_SILENT_ALARM -> "ring=app_vibrate"
+    }
+    return "$base|$remTag|tz=$tz|v=5"
 }
+
+fun syncStamp(e: OutlookEvent, ring: Boolean, localTimeZoneId: String = "UTC"): String =
+    syncStamp(e, if (ring) ReminderMode.COLOROS_RING else ReminderMode.SYSTEM_DEFAULT, localTimeZoneId)

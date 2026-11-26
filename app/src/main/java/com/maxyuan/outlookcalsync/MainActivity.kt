@@ -40,7 +40,17 @@ class MainActivity : Activity() {
     private lateinit var token: EditText
     private lateinit var status: TextView
     private lateinit var intervalSpinner: Spinner
+    private lateinit var reminderModeSpinner: Spinner
+    private lateinit var testVibrateButton: Button
+    private lateinit var exactAlarmButton: Button
+    private lateinit var overlayPermissionButton: Button
     private lateinit var windows: EditText
+
+    private val reminderModes = listOf(
+        ReminderMode.SYSTEM_DEFAULT,
+        ReminderMode.COLOROS_RING,
+        ReminderMode.SYSTEM_SILENT_ALARM,
+    )
 
     private val intervals = listOf(
         AutoSyncPolicy.NONE to "无（仅手动同步）",
@@ -50,7 +60,11 @@ class MainActivity : Activity() {
 
     // SharedPreferences 只保留弱引用, 必须用成员变量持有, 否则会被回收后不再回调
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key in setOf("last", "auto", "interval", "calSelected", "calKnown", "eveningReminder", "eveningReminderMinute")) {
+        if (key in setOf(
+                "last", "auto", "interval", "calSelected", "calKnown",
+                "eveningReminder", "eveningReminderMinute", "reminderMode", "upcomingReminders", "pendingSnooze",
+            )
+        ) {
             runOnUiThread { refreshStatus() }
         }
     }
@@ -132,10 +146,40 @@ class MainActivity : Activity() {
         root.addView(reminderTime)
         root.addView(button("立即测试次日预告") { testEveningReminder() })
 
-        root.addView(CheckBox(this).apply {
-            text = "有提醒的会议用\"响铃\"提醒 (仅 ColorOS 日历支持)"; isChecked = store.ringReminder
-            setOnCheckedChangeListener { _, c -> store.ringReminder = c }
-        })
+        root.addView(label("会议提醒方式（切换后下次同步生效）"))
+        testVibrateButton = button("立即测试系统静音闹钟（1 分钟后响）") { testVibrateAlert() }
+        exactAlarmButton = button("授予精准闹钟权限（确保锁屏准时触发）") { requestExactAlarmPermission() }
+        overlayPermissionButton = button("授予悬浮窗权限（确保后台自动设静音闹钟）") { requestOverlayPermission() }
+        reminderModeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                reminderModes.map { it.label },
+            )
+            val currentIdx = reminderModes.indexOf(store.reminderMode).takeIf { it >= 0 } ?: 1
+            setSelection(currentIdx)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val chosen = reminderModes[pos]
+                    if (chosen == store.reminderMode) return
+                    store.reminderMode = chosen
+                    MeetingReminderScheduler.scheduleNext(this@MainActivity, store)
+                    updateReminderModeControls()
+                    refreshStatus()
+                    if (chosen == ReminderMode.SYSTEM_SILENT_ALARM) {
+                        toast("已切为系统静音闹钟（手表原生强震），请点一次同步以关闭系统日历旧提醒")
+                    } else {
+                        toast("提醒方式已改为 ${chosen.label}（下次同步生效）")
+                    }
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+        root.addView(reminderModeSpinner)
+        root.addView(exactAlarmButton)
+        root.addView(overlayPermissionButton)
+        root.addView(testVibrateButton)
+        updateReminderModeControls()
         root.addView(CheckBox(this).apply {
             text = "在各来源日历内按 Outlook 分类细分（下次同步生效）"
             isChecked = store.splitByCategory
@@ -189,12 +233,15 @@ class MainActivity : Activity() {
         }
         ensurePermissions()
         EveningReminder.schedule(this, store)
+        MeetingReminderScheduler.scheduleNext(this, store)
         refreshStatus()
     }
 
     override fun onResume() {
         super.onResume()
         store.listen(prefsListener)
+        updateReminderModeControls()
+        MeetingReminderScheduler.scheduleNext(this, store)
         refreshStatus()
     }
 
@@ -227,6 +274,50 @@ class MainActivity : Activity() {
             return
         }
         startActivity(Intent(this, CalendarPickerActivity::class.java))
+    }
+
+    private fun updateReminderModeControls() {
+        val silentAlarm = store.reminderMode == ReminderMode.SYSTEM_SILENT_ALARM
+        testVibrateButton.visibility = if (silentAlarm) View.VISIBLE else View.GONE
+        exactAlarmButton.visibility =
+            if (silentAlarm && !MeetingReminderScheduler.canScheduleExactAlarms(this)) View.VISIBLE else View.GONE
+        overlayPermissionButton.visibility =
+            if (silentAlarm && !MeetingReminderScheduler.canTriggerBackgroundAlarm(this)) View.VISIBLE else View.GONE
+    }
+
+    private fun requestExactAlarmPermission() {
+        if (Build.VERSION.SDK_INT < 31 || MeetingReminderScheduler.canScheduleExactAlarms(this)) {
+            toast("已具备精准闹钟权限")
+            updateReminderModeControls()
+            return
+        }
+        startActivity(
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                .setData(Uri.parse("package:$packageName")),
+        )
+    }
+
+    private fun requestOverlayPermission() {
+        if (MeetingReminderScheduler.canTriggerBackgroundAlarm(this)) {
+            toast("已具备悬浮窗权限")
+            updateReminderModeControls()
+            return
+        }
+        startActivity(
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                .setData(Uri.parse("package:$packageName")),
+        )
+    }
+
+    private fun testVibrateAlert() {
+        val notifOk = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!notifOk) {
+            ensurePermissions()
+            toast("请先授予通知权限")
+            return
+        }
+        toast(MeetingReminderScheduler.triggerTest(this))
     }
 
     private fun testEveningReminder() {
@@ -325,6 +416,21 @@ class MainActivity : Activity() {
                 "开启, 每晚 ${EveningReminderPolicy.formatTime(EveningReminderPolicy.timeFor(store.eveningReminderMinute))}"
             } else "关闭"
             appendLine("次日预告: $reminderText")
+            appendLine("会议提醒: ${store.reminderMode.label}")
+            if (store.reminderMode == ReminderMode.SYSTEM_SILENT_ALARM) {
+                val exactOk = MeetingReminderScheduler.canScheduleExactAlarms(this@MainActivity)
+                appendLine("精准闹钟: ${if (exactOk) "已授权" else "未授权(省电时可能延迟，请点上方按钮授权)"}")
+                val overlayOk = MeetingReminderScheduler.canTriggerBackgroundAlarm(this@MainActivity)
+                appendLine("后台设闹钟(悬浮窗): ${if (overlayOk) "已授权" else "未授权(未授权时后台将回退为手机持续震动)"}")
+                val next = MeetingReminderScheduler.nextPlannedAlert(store)
+                val nextText = if (next == null) "暂无即将到来的会议提醒" else {
+                    val t = MeetingReminderScheduler.formatLocalTime(next.fireAtMillis)
+                    val firstTitle = next.items.first().title
+                    val suffix = if (next.items.size > 1) " 等 ${next.items.size} 个" else ""
+                    "$t ($firstTitle$suffix)"
+                }
+                appendLine("下次闹钟提醒: $nextText")
+            }
             appendLine()
             append("上次同步: ${store.lastResult.ifEmpty { "(尚未运行)" }}")
         }

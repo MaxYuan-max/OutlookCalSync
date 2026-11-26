@@ -35,6 +35,7 @@ data class OutlookEvent(
     val categories: List<String> = emptyList(),
     /** 来源日历 id 的短哈希, 用于区分同一个事件出现在不同日历里。 */
     val calHash: String = "",
+    val joinUrl: String = "",
 )
 
 /** Outlook 里的一个日历。 */
@@ -141,7 +142,6 @@ class GraphClient(
         val formatted = EventFormatter.format(
             rawSubject = o.optNonNullString("subject"),
             organizerName = organizerName,
-            joinUrl = joinUrl,
             bodyContent = bodyContent,
             bodyIsHtml = bodyIsHtml,
             isDefaultCalendar = isDefaultCalendar,
@@ -167,6 +167,7 @@ class GraphClient(
                 }
             } ?: emptyList(),
             calHash = calendarHash,
+            joinUrl = joinUrl,
         )
     }
 

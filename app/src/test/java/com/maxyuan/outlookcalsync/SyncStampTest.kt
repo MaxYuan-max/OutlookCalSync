@@ -54,4 +54,14 @@ class SyncStampTest {
         assertNotEquals(syncStamp(timed, true, "UTC"), syncStamp(timed, true, "Asia/Shanghai"))
         assertEquals(syncStamp(allDay, true, "UTC"), syncStamp(allDay, true, "Asia/Shanghai"))
     }
+
+    @Test fun reminderModesProduceDistinctStamps() {
+        val e = ev()
+        val sys = syncStamp(e, ReminderMode.SYSTEM_DEFAULT, "Asia/Shanghai")
+        val ring = syncStamp(e, ReminderMode.COLOROS_RING, "Asia/Shanghai")
+        val silentAlarm = syncStamp(e, ReminderMode.SYSTEM_SILENT_ALARM, "Asia/Shanghai")
+        assertNotEquals(sys, ring)
+        assertNotEquals(ring, silentAlarm)
+        assertNotEquals(sys, silentAlarm)
+    }
 }

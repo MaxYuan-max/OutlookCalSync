@@ -131,7 +131,7 @@ class CalendarWriter(context: Context, private val store: SecureStore) {
             val old = copies.firstOrNull { it.calendarId == target && it.storedKey == key }
                 ?: copies.firstOrNull { it.calendarId == target }
                 ?: copies.firstOrNull()
-            val stamp = syncStamp(e, ringEnabled, localTimeZoneId)
+            val stamp = syncStamp(e, reminderMode, localTimeZoneId)
 
             if (old != null && old.calendarId == target && old.storedKey == key && old.stamp == stamp) {
                 unchanged++
@@ -142,18 +142,20 @@ class CalendarWriter(context: Context, private val store: SecureStore) {
                     .withValues(toValues(target, key, e, localTimeZoneId)).build()
                 ops += ContentProviderOperation.newDelete(remUri)
                     .withSelection("${Reminders.EVENT_ID}=?", arrayOf(old.eventId.toString())).build()
-                addReminder(ops, remUri, e, existingEventId = old.eventId)
+                if (writeSystemReminders) addReminder(ops, remUri, e, existingEventId = old.eventId)
                 updated++
             } else {
                 // 插入事件、提醒和删除旧副本必须留在同一批；回引用的索引是批内索引。
                 reserve(3)
                 val idx = ops.size
                 ops += ContentProviderOperation.newInsert(evUri).withValues(toValues(target, key, e, localTimeZoneId)).build()
-                e.reminderMinutes?.let {
-                    ops += ContentProviderOperation.newInsert(remUri)
-                        .withValueBackReference(Reminders.EVENT_ID, idx)
-                        .withValue(Reminders.MINUTES, it)
-                        .withValue(Reminders.METHOD, Reminders.METHOD_ALERT).build()
+                if (writeSystemReminders) {
+                    e.reminderMinutes?.let {
+                        ops += ContentProviderOperation.newInsert(remUri)
+                            .withValueBackReference(Reminders.EVENT_ID, idx)
+                            .withValue(Reminders.MINUTES, it)
+                            .withValue(Reminders.METHOD, Reminders.METHOD_ALERT).build()
+                    }
                 }
                 if (old != null) {
                     deleteEvent(old.eventId)
@@ -325,19 +327,22 @@ class CalendarWriter(context: Context, private val store: SecureStore) {
         put(Events.DESCRIPTION, e.description)
         put(Events.AVAILABILITY,
             if (e.showAs == "free") Events.AVAILABILITY_FREE else Events.AVAILABILITY_BUSY)
-        put(Events.HAS_ALARM, if (e.reminderMinutes != null) 1 else 0)
+        val hasSystemAlarm = writeSystemReminders && e.reminderMinutes != null
+        put(Events.HAS_ALARM, if (hasSystemAlarm) 1 else 0)
         // ColorOS 日历的"响铃"开关, 在 events 表里是私有列 force_reminder (1=响铃, 0=普通通知)。
         // 其它系统没有这一列, 写入会失败, 所以只在开启且确有提醒时才写。
         if (ringEnabled) put(FORCE_REMINDER, if (e.reminderMinutes != null) 1 else 0)
         put(Events.SYNC_DATA1, key)
-        put(Events.SYNC_DATA2, syncStamp(e, ringEnabled, localTimeZoneId))
+        put(Events.SYNC_DATA2, syncStamp(e, reminderMode, localTimeZoneId))
         put(Events.ALL_DAY, if (e.isAllDay) 1 else 0)
         put(Events.EVENT_TIMEZONE, eventTimeZone(e.isAllDay, localTimeZoneId))
         put(Events.DTSTART, e.startMillis)
         put(Events.DTEND, e.endMillis)
     }
 
-    private val ringEnabled get() = store.ringReminder
+    private val reminderMode get() = store.reminderMode
+    private val ringEnabled get() = reminderMode == ReminderMode.COLOROS_RING
+    private val writeSystemReminders get() = reminderMode != ReminderMode.SYSTEM_SILENT_ALARM
 
     private companion object {
         const val FORCE_REMINDER = "force_reminder"

@@ -72,9 +72,32 @@ class SecureStore(context: Context) {
         skipFree,
     )
 
-    var ringReminder: Boolean
-        get() = prefs.getBoolean("ring", true)
-        set(v) = prefs.edit().putBoolean("ring", v).apply()
+    var reminderMode: ReminderMode
+        get() = if (prefs.contains("reminderMode")) {
+            ReminderMode.fromId(prefs.getInt("reminderMode", ReminderMode.COLOROS_RING.id))
+        } else if (prefs.getBoolean("ring", true)) {
+            ReminderMode.COLOROS_RING
+        } else {
+            ReminderMode.SYSTEM_DEFAULT
+        }
+        set(v) {
+            prefs.edit()
+                .putInt("reminderMode", v.id)
+                .putBoolean("ring", v == ReminderMode.COLOROS_RING)
+                .apply()
+        }
+
+    var upcomingRemindersJson: String
+        get() = prefs.getString("upcomingReminders", "") ?: ""
+        set(v) = prefs.edit().putString("upcomingReminders", v).apply()
+
+    var dismissedReminderKeys: Set<String>
+        get() = prefs.getStringSet("dismissedReminders", null)?.let(::HashSet) ?: emptySet()
+        set(v) = prefs.edit().putStringSet("dismissedReminders", HashSet(v)).apply()
+
+    var pendingSnoozeJson: String
+        get() = prefs.getString("pendingSnooze", "") ?: ""
+        set(v) = prefs.edit().putString("pendingSnooze", v).apply()
 
     var eveningReminderEnabled: Boolean
         get() = prefs.getBoolean("eveningReminder", true)

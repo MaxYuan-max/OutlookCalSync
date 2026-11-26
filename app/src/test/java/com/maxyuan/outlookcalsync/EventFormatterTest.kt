@@ -28,7 +28,6 @@ class EventFormatterTest {
         val formatted = EventFormatter.format(
             rawSubject = "Weekly Management Sync [bobc, alicel | ?carolw, davep]",
             organizerName = "Owner Name",
-            joinUrl = "",
             bodyContent = body,
             bodyIsHtml = false,
             isDefaultCalendar = false,
@@ -66,7 +65,6 @@ class EventFormatterTest {
         val formatted = EventFormatter.format(
             rawSubject = "Project Sync [bobc, alicel]",
             organizerName = "Owner Name",
-            joinUrl = "",
             bodyContent = body,
             bodyIsHtml = false,
             isDefaultCalendar = false,
@@ -100,7 +98,6 @@ class EventFormatterTest {
         val formatted = EventFormatter.format(
             rawSubject = "未知会议 [?eves]",
             organizerName = "Owner Name",
-            joinUrl = "",
             bodyContent = body,
             bodyIsHtml = false,
             isDefaultCalendar = false,
@@ -120,14 +117,13 @@ class EventFormatterTest {
         val formatted = EventFormatter.format(
             rawSubject = "Weekly Sync [Team]",
             organizerName = "Carol Wu",
-            joinUrl = "https://teams.microsoft.com/l/meetup-join/example",
             bodyContent = "Long Teams boilerplate...",
             bodyIsHtml = false,
             isDefaultCalendar = true,
         )
 
         assertEquals("Weekly Sync [Team]", formatted.subject)
-        assertEquals("Organizer: Carol Wu\nJoin: https://teams.microsoft.com/l/meetup-join/example", formatted.description)
+        assertEquals("Organizer: Carol Wu", formatted.description)
     }
 
     @Test fun htmlBodyFallbackParsesStructuredSections() {
@@ -135,7 +131,6 @@ class EventFormatterTest {
         val formatted = EventFormatter.format(
             rawSubject = "Design Review [bobc]",
             organizerName = "Owner Name",
-            joinUrl = "",
             bodyContent = html,
             bodyIsHtml = true,
             isDefaultCalendar = false,

@@ -109,6 +109,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             }
             checkCancelled()
             val s = CalendarWriter(applicationContext, store).sync(succeededSources, events, winStart, winEnd)
+            MeetingReminderScheduler.updateFromSync(applicationContext, events, store)
             val filterText = if (skipped.isEmpty()) "" else
                 ", 已过滤 ${skipped.values.sum()} (拒绝 ${skipped["declined"] ?: 0}/外出 ${skipped["oof"] ?: 0}/" +
                     "空闲 ${skipped["free"] ?: 0}/时段 ${skipped["window"] ?: 0})"

@@ -16,14 +16,13 @@ internal object EventFormatter {
     fun format(
         rawSubject: String,
         organizerName: String,
-        joinUrl: String,
         bodyContent: String,
         bodyIsHtml: Boolean,
         isDefaultCalendar: Boolean,
     ): FormattedEventText {
         val baseSubject = rawSubject.ifEmpty { "(无标题)" }
         if (isDefaultCalendar) {
-            return FormattedEventText(baseSubject, defaultDescription(organizerName, joinUrl))
+            return FormattedEventText(baseSubject, defaultDescription(organizerName))
         }
 
         val plainBody = toPlainText(bodyContent, bodyIsHtml)
@@ -38,23 +37,19 @@ internal object EventFormatter {
                 if (parsed.maybe.isNotEmpty()) {
                     add("Tentative:\n" + parsed.maybe.joinToString("\n"))
                 }
-                if (joinUrl.isNotEmpty()) add("Join: $joinUrl")
             }
             return FormattedEventText(cleanSubject, blocks.joinToString("\n\n"))
         }
 
         val fallback = buildList {
             if (organizerName.isNotEmpty()) add("Organizer: $organizerName")
-            if (joinUrl.isNotEmpty()) add("Join: $joinUrl")
             if (plainBody.isNotEmpty()) add(plainBody.take(MAX_FALLBACK_BODY))
         }.joinToString("\n\n")
         return FormattedEventText(baseSubject, fallback)
     }
 
-    private fun defaultDescription(organizerName: String, joinUrl: String): String = buildList {
-        if (organizerName.isNotEmpty()) add("Organizer: $organizerName")
-        if (joinUrl.isNotEmpty()) add("Join: $joinUrl")
-    }.joinToString("\n")
+    private fun defaultDescription(organizerName: String): String =
+        if (organizerName.isNotEmpty()) "Organizer: $organizerName" else ""
 
     private enum class Section { NONE, ATTENDEES, MAYBE }
 
