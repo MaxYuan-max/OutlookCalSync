@@ -5,7 +5,9 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
+import kotlin.math.abs
 
 enum class ReminderMode(val id: Int, val label: String) {
     SYSTEM_DEFAULT(0, "系统普通提醒"),
@@ -34,6 +36,16 @@ internal data class SnoozeBatch(
     val isTest: Boolean = false,
 )
 
+internal data class AlarmBatch(
+    val fireAtMillis: Long,
+    val items: List<MeetingReminderItem>,
+)
+
+internal data class PreArmSummary(
+    val armedBatches: Int,
+    val pendingBatches: Int,
+)
+
 internal sealed class NextAlert {
     abstract val fireAtMillis: Long
     abstract val items: List<MeetingReminderItem>
@@ -59,18 +71,111 @@ internal object MeetingReminderPolicy {
     const val GROUP_WINDOW_MS = 30_000L
     const val STALE_GRACE_MS = 5 * 60_000L
     const val PAST_START_AUTO_SNOOZE_LIMIT_MS = 15 * 60_000L
+    const val PRE_ARM_WINDOW_MS = 18 * 60 * 60_000L
+    const val MAX_PRE_ARM_BATCHES = 8
+    const val CLOCK_VERIFY_TOLERANCE_MS = 90_000L
 
     /** 提前 1 分钟唤醒后台，向系统时钟写入精准整分静音闹钟。 */
     fun scheduleWakeAt(fireAtMillis: Long, nowMillis: Long): Long =
         maxOf(nowMillis, fireAtMillis - ALARM_LEAD_MS)
 
-    /** 计算传给系统时钟 ACTION_SET_ALARM 的时分，确保至少比当前晚 15 秒避免落到明天。 */
-    fun clockTargetMinute(fireAtMillis: Long, nowMillis: Long, zone: ZoneId): LocalTime {
+    private fun clockTargetZoned(fireAtMillis: Long, nowMillis: Long, zone: ZoneId): ZonedDateTime {
         val effective = maxOf(fireAtMillis, nowMillis + MIN_CLOCK_FUTURE_MS)
         val zdt = Instant.ofEpochMilli(effective).atZone(zone)
         val truncated = zdt.truncatedTo(ChronoUnit.MINUTES)
-        val target = if (zdt.second > 0 || zdt.nano > 0) truncated.plusMinutes(1) else truncated
-        return target.toLocalTime()
+        return if (zdt.second > 0 || zdt.nano > 0) truncated.plusMinutes(1) else truncated
+    }
+
+    /** 计算传给系统时钟 ACTION_SET_ALARM 的时分，确保至少比当前晚 15 秒避免落到明天。 */
+    fun clockTargetMinute(fireAtMillis: Long, nowMillis: Long, zone: ZoneId): LocalTime =
+        clockTargetZoned(fireAtMillis, nowMillis, zone).toLocalTime()
+
+    fun clockTargetEpochMillis(fireAtMillis: Long, nowMillis: Long, zone: ZoneId): Long =
+        clockTargetZoned(fireAtMillis, nowMillis, zone).toInstant().toEpochMilli()
+
+    fun armId(item: MeetingReminderItem): String = "${item.key}@${item.fireAtMillis}"
+
+    fun pruneArmedIds(armed: Set<String>, upcoming: List<MeetingReminderItem>): Set<String> {
+        val activeIds = upcoming.mapTo(HashSet()) { armId(it) }
+        return armed.filterTo(HashSet()) { it in activeIds }
+    }
+
+    /** 同分钟批次只要已有任一条目预写成功，系统时钟该分钟已有静音闹钟，无需重复写入。 */
+    fun isBatchArmed(items: List<MeetingReminderItem>, armed: Set<String>): Boolean =
+        items.any { armId(it) in armed }
+
+    fun groupUpcomingBatches(
+        upcoming: List<MeetingReminderItem>,
+        dismissed: Set<String>,
+        nowMillis: Long,
+        windowMs: Long = PRE_ARM_WINDOW_MS,
+    ): List<AlarmBatch> {
+        val eligible = upcoming
+            .filter {
+                it.key !in dismissed &&
+                    it.fireAtMillis > nowMillis + MIN_CLOCK_FUTURE_MS &&
+                    it.fireAtMillis <= nowMillis + windowMs
+            }
+            .sortedWith(compareBy<MeetingReminderItem> { it.fireAtMillis }.thenBy { it.startMillis }.thenBy { it.title })
+        val result = ArrayList<AlarmBatch>()
+        var i = 0
+        while (i < eligible.size) {
+            val firstFire = eligible[i].fireAtMillis
+            val cutoff = firstFire + GROUP_WINDOW_MS
+            val group = ArrayList<MeetingReminderItem>()
+            while (i < eligible.size && eligible[i].fireAtMillis <= cutoff) {
+                group += eligible[i]
+                i++
+            }
+            result += AlarmBatch(firstFire, group)
+        }
+        return result
+    }
+
+    fun batchesToPreArm(
+        upcoming: List<MeetingReminderItem>,
+        dismissed: Set<String>,
+        armed: Set<String>,
+        nowMillis: Long,
+    ): List<AlarmBatch> = groupUpcomingBatches(upcoming, dismissed, nowMillis)
+        .filter { !isBatchArmed(it.items, armed) }
+        .take(MAX_PRE_ARM_BATCHES)
+
+    fun preArmSummary(
+        upcoming: List<MeetingReminderItem>,
+        dismissed: Set<String>,
+        armed: Set<String>,
+        nowMillis: Long,
+    ): PreArmSummary {
+        val all = groupUpcomingBatches(upcoming, dismissed, nowMillis)
+        val armedCount = all.count { isBatchArmed(it.items, armed) }
+        return PreArmSummary(armedBatches = armedCount, pendingBatches = all.size - armedCount)
+    }
+
+    /**
+     * 校验 ACTION_SET_ALARM 是否真的在系统时钟里落地：
+     * - 优先检查调用后 `AlarmManager.nextAlarmClock` 是否出现来自非本 App 且时间匹配的新闹钟；
+     * - 若调用前已有更早的其它系统闹钟遮挡了 `nextAlarmClock`，仅在亮屏解锁态下视作成功。
+     */
+    fun verifyClockAlarmSet(
+        beforeTriggerMillis: Long?,
+        beforeCreatorPkg: String?,
+        afterTriggerMillis: Long?,
+        afterCreatorPkg: String?,
+        expectedTriggerMillis: Long,
+        ownPackageName: String,
+        screenUnlocked: Boolean,
+    ): Boolean {
+        if (afterTriggerMillis != null &&
+            afterCreatorPkg != ownPackageName &&
+            abs(afterTriggerMillis - expectedTriggerMillis) <= CLOCK_VERIFY_TOLERANCE_MS
+        ) {
+            return true
+        }
+        val maskedByEarlierExternalAlarm = beforeTriggerMillis != null &&
+            beforeCreatorPkg != ownPackageName &&
+            beforeTriggerMillis < expectedTriggerMillis - CLOCK_VERIFY_TOLERANCE_MS
+        return screenUnlocked && maskedByEarlierExternalAlarm
     }
 
     fun fromSyncedEvents(events: List<OutlookEvent>, nowMillis: Long): List<MeetingReminderItem> = events

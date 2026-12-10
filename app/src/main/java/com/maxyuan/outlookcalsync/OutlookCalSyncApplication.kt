@@ -1,10 +1,25 @@
 package com.maxyuan.outlookcalsync
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import androidx.work.WorkManager
 
 class OutlookCalSyncApplication : Application() {
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_USER_PRESENT) return
+            val store = SecureStore(context)
+            MeetingReminderScheduler.preArmIfUnlocked(context, store)
+            if (store.autoSync) {
+                SyncWorker.ensureScheduled(context)
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         val deleted = LegacyDebugCleanup.deleteLog(filesDir)
@@ -20,5 +35,11 @@ class OutlookCalSyncApplication : Application() {
                 .putBoolean("debugCleanupV1", deleted)
                 .apply()
         }
+        ContextCompat.registerReceiver(
+            this,
+            unlockReceiver,
+            IntentFilter(Intent.ACTION_USER_PRESENT),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 }

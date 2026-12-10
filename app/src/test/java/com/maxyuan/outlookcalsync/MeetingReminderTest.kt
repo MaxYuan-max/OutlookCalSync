@@ -1,6 +1,7 @@
 package com.maxyuan.outlookcalsync
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -152,5 +153,80 @@ class MeetingReminderTest {
         // Lead wake time is 1 minute ahead, clamped to now
         assertEquals(ms(day, 13, 54, 0), MeetingReminderPolicy.scheduleWakeAt(ms(day, 13, 55, 0), ms(day, 13, 0, 0)))
         assertEquals(ms(day, 13, 54, 40), MeetingReminderPolicy.scheduleWakeAt(ms(day, 13, 55, 0), ms(day, 13, 54, 40)))
+        assertEquals(ms(day, 13, 55, 0), MeetingReminderPolicy.clockTargetEpochMillis(ms(day, 13, 55, 0), ms(day, 13, 54, 0), zone))
+        assertEquals(ms(day.plusDays(1), 0, 0, 0), MeetingReminderPolicy.clockTargetEpochMillis(ms(day.plusDays(1), 0, 0, 0), ms(day, 23, 59, 0), zone))
+    }
+
+    @Test fun preArmSelectsOnlyUnarmedBatchesWithin18HoursAndPrunesStaleIds() {
+        val now = 100 * minute
+        val items = MeetingReminderPolicy.fromSyncedEvents(
+            listOf(
+                event("soon1", 130, 15, "Soon 1"), // fireAt = 115 (+15m)
+                event("soon2", 130, 15, "Soon 2"), // same minute as soon1
+                event("later", 500, 15, "Later"), // fireAt = 485 (+6h25m)
+                event("tooFar", 100 + 20 * 60, 15, "Tomorrow Far"), // fireAt = +19h45m (> 18h)
+            ),
+            now,
+        )
+
+        val initialBatches = MeetingReminderPolicy.batchesToPreArm(items, emptySet(), emptySet(), now)
+        assertEquals(2, initialBatches.size)
+        assertEquals(listOf("Soon 1", "Soon 2"), initialBatches[0].items.map { it.title })
+        assertEquals(listOf("Later"), initialBatches[1].items.map { it.title })
+
+        val armed = setOf(MeetingReminderPolicy.armId(items[0]), "stale-key@12345")
+        assertTrue(MeetingReminderPolicy.isBatchArmed(initialBatches[0].items, armed))
+        val remaining = MeetingReminderPolicy.batchesToPreArm(items, emptySet(), armed, now)
+        assertEquals(listOf("Later"), remaining.single().items.map { it.title })
+
+        val summary = MeetingReminderPolicy.preArmSummary(items, emptySet(), armed, now)
+        assertEquals(PreArmSummary(armedBatches = 1, pendingBatches = 1), summary)
+        assertEquals(setOf(MeetingReminderPolicy.armId(items[0])), MeetingReminderPolicy.pruneArmedIds(armed, items))
+    }
+
+    @Test fun verifyClockAlarmDetectsBalBlockAndAcceptsVerifiedOrMaskedAlarms() {
+        val ownPkg = "com.maxyuan.outlookcalsync"
+        val clockPkg = "com.coloros.alarmclock"
+        val target = 1_797_000_000_000L
+
+        // 锁屏 BAL 被拦：after 没变成目标闹钟，必须判为失败
+        assertFalse(
+            MeetingReminderPolicy.verifyClockAlarmSet(
+                beforeTriggerMillis = null, beforeCreatorPkg = null,
+                afterTriggerMillis = null, afterCreatorPkg = null,
+                expectedTriggerMillis = target, ownPackageName = ownPkg, screenUnlocked = false,
+            ),
+        )
+        // 亮屏 BAL 成功：after 出现系统时钟的目标闹钟
+        assertTrue(
+            MeetingReminderPolicy.verifyClockAlarmSet(
+                beforeTriggerMillis = null, beforeCreatorPkg = null,
+                afterTriggerMillis = target, afterCreatorPkg = clockPkg,
+                expectedTriggerMillis = target, ownPackageName = ownPkg, screenUnlocked = true,
+            ),
+        )
+        // 仅有自己的闹钟不算成功
+        assertFalse(
+            MeetingReminderPolicy.verifyClockAlarmSet(
+                beforeTriggerMillis = null, beforeCreatorPkg = null,
+                afterTriggerMillis = target, afterCreatorPkg = ownPkg,
+                expectedTriggerMillis = target, ownPackageName = ownPkg, screenUnlocked = true,
+            ),
+        )
+        // 解锁态下被用户更早的个人闹钟遮挡时仍允许通过，锁屏态不放行
+        assertTrue(
+            MeetingReminderPolicy.verifyClockAlarmSet(
+                beforeTriggerMillis = target - 3_600_000L, beforeCreatorPkg = clockPkg,
+                afterTriggerMillis = target - 3_600_000L, afterCreatorPkg = clockPkg,
+                expectedTriggerMillis = target, ownPackageName = ownPkg, screenUnlocked = true,
+            ),
+        )
+        assertFalse(
+            MeetingReminderPolicy.verifyClockAlarmSet(
+                beforeTriggerMillis = target - 3_600_000L, beforeCreatorPkg = clockPkg,
+                afterTriggerMillis = target - 3_600_000L, afterCreatorPkg = clockPkg,
+                expectedTriggerMillis = target, ownPackageName = ownPkg, screenUnlocked = false,
+            ),
+        )
     }
 }

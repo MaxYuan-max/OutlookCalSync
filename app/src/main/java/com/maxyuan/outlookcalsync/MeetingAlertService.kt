@@ -2,6 +2,7 @@ package com.maxyuan.outlookcalsync
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -45,7 +46,8 @@ internal object MeetingReminderScheduler {
     const val EXTRA_IS_TEST = "is_test"
     const val EXTRA_FROM_SNOOZE = "from_snooze"
 
-    const val CHANNEL_ALERT = "outlook_meeting_vibrate_alert"
+    private const val LEGACY_CHANNEL_ALERT = "outlook_meeting_vibrate_alert"
+    const val CHANNEL_ALERT = "outlook_meeting_vibrate_alert_v2"
     const val CHANNEL_WAITING = "outlook_meeting_vibrate_waiting"
     const val CHANNEL_FGS_HOLD = "outlook_meeting_vibrate_fgs"
     const val ALERT_NOTIFICATION_ID = 1003
@@ -53,6 +55,7 @@ internal object MeetingReminderScheduler {
     const val FGS_NOTIFICATION_ID = 1005
     private const val ALARM_REQUEST = 1250
     private const val CLOCK_ACTIVITY_REQUEST = 1260
+    private const val EXTRA_DELETE_AFTER_USE = "android.intent.extra.alarm.DELETE_AFTER_USE"
     private val clockFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
     fun canScheduleExactAlarms(context: Context): Boolean {
@@ -63,13 +66,21 @@ internal object MeetingReminderScheduler {
 
     fun canTriggerBackgroundAlarm(context: Context): Boolean = Settings.canDrawOverlays(context)
 
+    fun isScreenUnlocked(context: Context): Boolean {
+        val pm = context.getSystemService(PowerManager::class.java)
+        val km = context.getSystemService(KeyguardManager::class.java)
+        return (pm?.isInteractive ?: true) && !(km?.isKeyguardLocked ?: false)
+    }
+
     fun ensureChannels(context: Context): NotificationManager? {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return null
+        nm.deleteNotificationChannel(LEGACY_CHANNEL_ALERT)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ALERT, "会议持续震动提醒", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "会议提醒时在通知栏和手表推送，并持续震动（不出声）"
                 setSound(null, null)
-                enableVibration(false)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 250L, 150L, 250L)
                 setBypassDnd(true)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setShowBadge(true)
@@ -100,7 +111,30 @@ internal object MeetingReminderScheduler {
         val upcoming = MeetingReminderPolicy.fromSyncedEvents(events, now)
         store.upcomingRemindersJson = MeetingReminderPolicy.encodeItems(upcoming)
         store.dismissedReminderKeys = MeetingReminderPolicy.pruneDismissed(store.dismissedReminderKeys, upcoming)
+        store.armedClockReminderIds = MeetingReminderPolicy.pruneArmedIds(store.armedClockReminderIds, upcoming)
         scheduleNext(context, store)
+        preArmIfUnlocked(context, store)
+    }
+
+    fun preArmSummary(store: SecureStore, nowMillis: Long = System.currentTimeMillis()): PreArmSummary {
+        if (store.reminderMode != ReminderMode.SYSTEM_SILENT_ALARM) return PreArmSummary(0, 0)
+        val upcoming = MeetingReminderPolicy.decodeItems(store.upcomingRemindersJson)
+        return MeetingReminderPolicy.preArmSummary(
+            upcoming, store.dismissedReminderKeys, store.armedClockReminderIds, nowMillis,
+        )
+    }
+
+    fun preArmIfUnlocked(context: Context, store: SecureStore = SecureStore(context)) {
+        if (store.reminderMode != ReminderMode.SYSTEM_SILENT_ALARM) return
+        if (!canTriggerBackgroundAlarm(context) || !isScreenUnlocked(context)) return
+        val upcoming = MeetingReminderPolicy.decodeItems(store.upcomingRemindersJson)
+        val batches = MeetingReminderPolicy.batchesToPreArm(
+            upcoming, store.dismissedReminderKeys, store.armedClockReminderIds, System.currentTimeMillis(),
+        )
+        if (batches.isEmpty()) return
+        val intent = Intent(context, MeetingAlertService::class.java)
+            .setAction(MeetingAlertService.ACTION_PRE_ARM)
+        runCatching { context.startForegroundService(intent) }
     }
 
     fun nextPlannedAlert(store: SecureStore, nowMillis: Long = System.currentTimeMillis()): NextAlert? {
@@ -110,7 +144,7 @@ internal object MeetingReminderScheduler {
         return MeetingReminderPolicy.nextAlert(upcoming, store.dismissedReminderKeys, snooze, nowMillis)
     }
 
-    fun scheduleNext(context: Context, store: SecureStore = SecureStore(context)) {
+    internal fun cancelScheduledAlarm(context: Context) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
         val baseIntent = Intent(context, MeetingReminderReceiver::class.java).setAction(ACTION_FIRE_ALERT)
         PendingIntent.getBroadcast(
@@ -120,9 +154,15 @@ internal object MeetingReminderScheduler {
             context, CLOCK_ACTIVITY_REQUEST, Intent(AlarmClock.ACTION_SET_ALARM),
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
         )?.let { am.cancel(it); it.cancel() }
+    }
+
+    fun scheduleNext(context: Context, store: SecureStore = SecureStore(context)) {
+        val am = context.getSystemService(AlarmManager::class.java) ?: return
+        cancelScheduledAlarm(context)
 
         if (store.reminderMode != ReminderMode.SYSTEM_SILENT_ALARM) {
             store.pendingSnoozeJson = ""
+            store.armedClockReminderIds = emptySet()
             cancelWaitingNotification(context)
             context.stopService(Intent(context, MeetingAlertService::class.java))
             return
@@ -154,7 +194,9 @@ internal object MeetingReminderScheduler {
                 }
             }
         }
-        scheduleExactBroadcast(context, am, ALARM_REQUEST, wakeAt, intent)
+        val alreadyArmed = next is NextAlert.Scheduled &&
+            MeetingReminderPolicy.isBatchArmed(next.items, store.armedClockReminderIds)
+        scheduleExactBroadcast(context, am, ALARM_REQUEST, wakeAt, intent, useAlarmClock = !alreadyArmed)
     }
 
     internal fun buildSetAlarmIntent(items: List<MeetingReminderItem>, target: LocalTime): Intent {
@@ -168,6 +210,7 @@ internal object MeetingReminderScheduler {
             putExtra(AlarmClock.EXTRA_RINGTONE, AlarmClock.VALUE_RINGTONE_SILENT)
             putExtra(AlarmClock.EXTRA_VIBRATE, true)
             putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            putExtra(EXTRA_DELETE_AFTER_USE, 1)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
@@ -178,16 +221,21 @@ internal object MeetingReminderScheduler {
         requestCode: Int,
         triggerAtMillis: Long,
         intent: Intent,
+        useAlarmClock: Boolean = true,
     ) {
         val pi = PendingIntent.getBroadcast(
             context, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         if (canScheduleExactAlarms(context)) {
-            val showIntent = PendingIntent.getActivity(
-                context, requestCode + 1, Intent(context, MainActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent), pi)
+            if (useAlarmClock) {
+                val showIntent = PendingIntent.getActivity(
+                    context, requestCode + 1, Intent(context, MainActivity::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent), pi)
+            } else {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
+            }
         } else {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi)
         }
@@ -266,7 +314,7 @@ internal object MeetingReminderScheduler {
                 putExtra(EXTRA_FROM_SNOOZE, false)
             }
             scheduleExactBroadcast(context, am, ALARM_REQUEST + 10, now + 3_000L, intent)
-            return "3 秒后将由后台写入 ${target.format(clockFormat)} 系统静音闹钟（可先切桌面测试）"
+            return "3 秒后将由后台写入 ${target.format(clockFormat)} 系统静音闹钟（亮屏切桌面测原生闹钟，锁屏则自动走兜底震动）"
         }
         return "无法访问系统闹钟服务"
     }
@@ -336,8 +384,20 @@ class MeetingReminderReceiver : BroadcastReceiver() {
                     return
                 }
                 val fireAt = intent.getLongExtra(MeetingReminderScheduler.EXTRA_FIRE_AT, System.currentTimeMillis())
+                if (!isTest && !fromSnooze && MeetingReminderPolicy.isBatchArmed(items, store.armedClockReminderIds)) {
+                    val target = MeetingReminderPolicy.clockTargetMinute(
+                        fireAt, System.currentTimeMillis(), ZoneId.systemDefault(),
+                    )
+                    MeetingReminderScheduler.showMeetingInfoCard(context, items, target)
+                    store.dismissedReminderKeys = store.dismissedReminderKeys + items.map { it.key }
+                    MeetingReminderScheduler.scheduleNext(context, store)
+                    return
+                }
                 val serviceIntent = Intent(context, MeetingAlertService::class.java).apply {
-                    action = if (!fromSnooze && MeetingReminderScheduler.canTriggerBackgroundAlarm(context)) {
+                    action = if (!fromSnooze &&
+                        MeetingReminderScheduler.canTriggerBackgroundAlarm(context) &&
+                        MeetingReminderScheduler.isScreenUnlocked(context)
+                    ) {
                         MeetingAlertService.ACTION_DISPATCH_CLOCK
                     } else {
                         MeetingAlertService.ACTION_START
@@ -384,6 +444,7 @@ class MeetingAlertService : Service() {
     private var activeAutoCount: Int = 0
     private var activeIsTest: Boolean = false
     private var handledByUser: Boolean = false
+    private var preArmInProgress: Boolean = false
     private var pulseCount: Int = 0
     private var activeTag: String? = null
 
@@ -421,6 +482,7 @@ class MeetingAlertService : Service() {
                 snoozeActive()
                 return START_NOT_STICKY
             }
+            ACTION_PRE_ARM -> preArmUpcomingBatches()
             ACTION_DISPATCH_CLOCK -> dispatchClockWithOverlayAnchor(intent)
             ACTION_START -> startAlert(intent)
             else -> stopSelf()
@@ -433,6 +495,7 @@ class MeetingAlertService : Service() {
     }
 
     override fun onDestroy() {
+        preArmInProgress = false
         cancelScheduledRunnables()
         removeOverlayAnchor()
         stopVibrating()
@@ -440,40 +503,9 @@ class MeetingAlertService : Service() {
         super.onDestroy()
     }
 
-    private fun removeOverlayAnchor() {
-        val view = overlayAnchor ?: return
-        overlayAnchor = null
-        runCatching { getSystemService(WindowManager::class.java)?.removeViewImmediate(view) }
-    }
-
-    private fun dispatchClockWithOverlayAnchor(intent: Intent) {
-        val items = MeetingReminderPolicy.decodeItems(
-            intent.getStringExtra(MeetingReminderScheduler.EXTRA_ITEMS_JSON).orEmpty(),
-        )
-        if (items.isEmpty()) {
-            stopSelf()
-            return
-        }
-        val isTest = intent.getBooleanExtra(MeetingReminderScheduler.EXTRA_IS_TEST, false)
-        val fireAt = intent.getLongExtra(MeetingReminderScheduler.EXTRA_FIRE_AT, System.currentTimeMillis())
-
-        val fgsNotification = buildFgsHolderNotification()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                MeetingReminderScheduler.FGS_NOTIFICATION_ID,
-                fgsNotification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE,
-            )
-        } else {
-            startForeground(MeetingReminderScheduler.FGS_NOTIFICATION_ID, fgsNotification)
-        }
-
-        if (!Settings.canDrawOverlays(this)) {
-            startAlert(intent)
-            return
-        }
-
-        val wm = getSystemService(WindowManager::class.java)
+    private fun attachOverlayAnchor(): Boolean {
+        if (overlayAnchor != null) return true
+        val wm = getSystemService(WindowManager::class.java) ?: return false
         val anchor = View(this)
         val lp = WindowManager.LayoutParams(
             1, 1,
@@ -485,44 +517,174 @@ class MeetingAlertService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
         }
-        val attached = runCatching {
-            wm?.addView(anchor, lp)
+        return runCatching {
+            wm.addView(anchor, lp)
             overlayAnchor = anchor
         }.isSuccess
+    }
 
-        if (!attached) {
+    private fun removeOverlayAnchor() {
+        val view = overlayAnchor ?: return
+        overlayAnchor = null
+        runCatching { getSystemService(WindowManager::class.java)?.removeViewImmediate(view) }
+    }
+
+    private fun enterShortForeground() {
+        val fgsNotification = buildFgsHolderNotification()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                MeetingReminderScheduler.FGS_NOTIFICATION_ID,
+                fgsNotification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE,
+            )
+        } else {
+            startForeground(MeetingReminderScheduler.FGS_NOTIFICATION_ID, fgsNotification)
+        }
+    }
+
+    private fun preArmUpcomingBatches() {
+        enterShortForeground()
+        if ((activeItems.isNotEmpty() && !handledByUser) || preArmInProgress) return
+        val store = SecureStore(this)
+        if (store.reminderMode != ReminderMode.SYSTEM_SILENT_ALARM ||
+            !Settings.canDrawOverlays(this) ||
+            !MeetingReminderScheduler.isScreenUnlocked(this)
+        ) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        val upcoming = MeetingReminderPolicy.decodeItems(store.upcomingRemindersJson)
+        val batches = MeetingReminderPolicy.batchesToPreArm(
+            upcoming, store.dismissedReminderKeys, store.armedClockReminderIds, System.currentTimeMillis(),
+        )
+        if (batches.isEmpty()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        preArmInProgress = true
+        acquireWakeLock(20_000L)
+        if (!attachOverlayAnchor()) {
+            finishPreArm(store)
+            return
+        }
+        MeetingReminderScheduler.cancelScheduledAlarm(this)
+        handler.postDelayed({ dispatchPreArmStep(store, batches, 0) }, OVERLAY_SETTLE_MS)
+    }
+
+    private fun dispatchPreArmStep(store: SecureStore, batches: List<AlarmBatch>, index: Int) {
+        if (!preArmInProgress || index >= batches.size || !MeetingReminderScheduler.isScreenUnlocked(this)) {
+            finishPreArm(store)
+            return
+        }
+        val batch = batches[index]
+        val am = getSystemService(AlarmManager::class.java)
+        val before = am?.nextAlarmClock
+        val now = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        val target = MeetingReminderPolicy.clockTargetMinute(batch.fireAtMillis, now, zone)
+        val expectedEpoch = MeetingReminderPolicy.clockTargetEpochMillis(batch.fireAtMillis, now, zone)
+        val setAlarmIntent = MeetingReminderScheduler.buildSetAlarmIntent(batch.items, target)
+        val started = runCatching { startActivity(setAlarmIntent) }.isSuccess
+        handler.postDelayed({
+            val after = am?.nextAlarmClock
+            val verified = started && MeetingReminderPolicy.verifyClockAlarmSet(
+                beforeTriggerMillis = before?.triggerTime,
+                beforeCreatorPkg = before?.showIntent?.creatorPackage,
+                afterTriggerMillis = after?.triggerTime,
+                afterCreatorPkg = after?.showIntent?.creatorPackage,
+                expectedTriggerMillis = expectedEpoch,
+                ownPackageName = packageName,
+                screenUnlocked = MeetingReminderScheduler.isScreenUnlocked(this),
+            )
+            if (verified) {
+                store.armedClockReminderIds = store.armedClockReminderIds + batch.items.map(MeetingReminderPolicy::armId)
+                dispatchPreArmStep(store, batches, index + 1)
+            } else {
+                finishPreArm(store)
+            }
+        }, CLOCK_VERIFY_DELAY_MS)
+    }
+
+    private fun finishPreArm(store: SecureStore) {
+        preArmInProgress = false
+        removeOverlayAnchor()
+        MeetingReminderScheduler.scheduleNext(this, store)
+        if (activeItems.isEmpty() || handledByUser) {
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun dispatchClockWithOverlayAnchor(intent: Intent) {
+        enterShortForeground()
+        val items = MeetingReminderPolicy.decodeItems(
+            intent.getStringExtra(MeetingReminderScheduler.EXTRA_ITEMS_JSON).orEmpty(),
+        )
+        if (items.isEmpty()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        val isTest = intent.getBooleanExtra(MeetingReminderScheduler.EXTRA_IS_TEST, false)
+        val fireAt = intent.getLongExtra(MeetingReminderScheduler.EXTRA_FIRE_AT, System.currentTimeMillis())
+
+        if (!Settings.canDrawOverlays(this) || !MeetingReminderScheduler.isScreenUnlocked(this)) {
             startAlert(intent)
             return
         }
 
+        acquireWakeLock(15_000L)
+        if (!attachOverlayAnchor()) {
+            startAlert(intent)
+            return
+        }
+
+        val am = getSystemService(AlarmManager::class.java)
+        MeetingReminderScheduler.cancelScheduledAlarm(this)
+        val before = am?.nextAlarmClock
+
         handler.postDelayed({
-            val target = MeetingReminderPolicy.clockTargetMinute(
-                fireAt, System.currentTimeMillis(), ZoneId.systemDefault(),
-            )
+            val now = System.currentTimeMillis()
+            val zone = ZoneId.systemDefault()
+            val target = MeetingReminderPolicy.clockTargetMinute(fireAt, now, zone)
+            val expectedEpoch = MeetingReminderPolicy.clockTargetEpochMillis(fireAt, now, zone)
             val setAlarmIntent = MeetingReminderScheduler.buildSetAlarmIntent(items, target)
             val started = runCatching { startActivity(setAlarmIntent) }.isSuccess
             handler.postDelayed({
+                val after = am?.nextAlarmClock
+                val verified = started && MeetingReminderPolicy.verifyClockAlarmSet(
+                    beforeTriggerMillis = before?.triggerTime,
+                    beforeCreatorPkg = before?.showIntent?.creatorPackage,
+                    afterTriggerMillis = after?.triggerTime,
+                    afterCreatorPkg = after?.showIntent?.creatorPackage,
+                    expectedTriggerMillis = expectedEpoch,
+                    ownPackageName = packageName,
+                    screenUnlocked = MeetingReminderScheduler.isScreenUnlocked(this),
+                )
                 removeOverlayAnchor()
-                if (started) {
+                if (verified) {
                     val store = SecureStore(this)
                     MeetingReminderScheduler.showMeetingInfoCard(this, items, target)
                     if (!isTest) {
+                        store.armedClockReminderIds = store.armedClockReminderIds + items.map(MeetingReminderPolicy::armId)
                         store.dismissedReminderKeys = store.dismissedReminderKeys + items.map { it.key }
                     }
                     MeetingReminderScheduler.scheduleNext(this, store)
+                    releaseWakeLock()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 } else {
                     startAlert(intent)
                 }
-            }, 500L)
-        }, 150L)
+            }, CLOCK_VERIFY_DELAY_MS)
+        }, OVERLAY_SETTLE_MS)
     }
 
     private fun cancelScheduledRunnables() {
-        handler.removeCallbacks(autoSnoozeTimeout)
-        handler.removeCallbacks(watchPulseRunnable)
-        handler.removeCallbacks(repostAlertRunnable)
+        handler.removeCallbacksAndMessages(null)
     }
 
     private fun cancelAlertNotification(nm: NotificationManager? = getSystemService(NotificationManager::class.java)) {
@@ -551,7 +713,9 @@ class MeetingAlertService : Service() {
             stopSelf()
             return
         }
+        preArmInProgress = false
         cancelScheduledRunnables()
+        removeOverlayAnchor()
         cancelAlertNotification()
         activeItems = items
         activeAutoCount = intent.getIntExtra(MeetingReminderScheduler.EXTRA_AUTO_COUNT, 0)
@@ -560,20 +724,11 @@ class MeetingAlertService : Service() {
         pulseCount = 1
 
         MeetingReminderScheduler.cancelWaitingNotification(this)
-        val fgsNotification = buildFgsHolderNotification()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                MeetingReminderScheduler.FGS_NOTIFICATION_ID,
-                fgsNotification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE,
-            )
-        } else {
-            startForeground(MeetingReminderScheduler.FGS_NOTIFICATION_ID, fgsNotification)
-        }
-        // 真正的会议提醒作为普通非 ongoing 通知发出，并每 10 秒刷新一次触发手表持续震动。
+        enterShortForeground()
+        // 真正的会议提醒作为普通非 ongoing 通知发出，并每 6 秒刷新一次触发手表持续震动。
         postAlertNotification()
 
-        acquireWakeLock()
+        acquireWakeLock(MeetingReminderPolicy.VIBRATE_DURATION_MS + 10_000L)
         startContinuousVibration()
         handler.postDelayed(watchPulseRunnable, WATCH_PULSE_INTERVAL_MS)
         handler.postDelayed(autoSnoozeTimeout, MeetingReminderPolicy.VIBRATE_DURATION_MS)
@@ -757,12 +912,12 @@ class MeetingAlertService : Service() {
         }
     }
 
-    private fun acquireWakeLock() {
+    private fun acquireWakeLock(timeoutMs: Long = MeetingReminderPolicy.VIBRATE_DURATION_MS + 10_000L) {
         releaseWakeLock()
         val pm = getSystemService(PowerManager::class.java) ?: return
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:meeting_vibrate").apply {
             setReferenceCounted(false)
-            acquire(MeetingReminderPolicy.VIBRATE_DURATION_MS + 10_000L)
+            acquire(timeoutMs)
         }
     }
 
@@ -774,12 +929,15 @@ class MeetingAlertService : Service() {
     companion object {
         const val ACTION_START = "com.maxyuan.outlookcalsync.MEETING_ALERT_START"
         const val ACTION_DISPATCH_CLOCK = "com.maxyuan.outlookcalsync.MEETING_ALERT_DISPATCH_CLOCK"
+        const val ACTION_PRE_ARM = "com.maxyuan.outlookcalsync.MEETING_ALERT_PRE_ARM"
         const val ACTION_DISMISS = "com.maxyuan.outlookcalsync.MEETING_ALERT_DISMISS"
         const val ACTION_SNOOZE = "com.maxyuan.outlookcalsync.MEETING_ALERT_SNOOZE"
         const val ACTION_OPEN_AND_DISMISS = "com.maxyuan.outlookcalsync.MEETING_ALERT_OPEN"
         const val ACTION_JOIN_AND_DISMISS = "com.maxyuan.outlookcalsync.MEETING_ALERT_JOIN"
         const val EXTRA_JOIN_URL = "join_url"
-        private const val WATCH_PULSE_INTERVAL_MS = 10_000L
+        private const val OVERLAY_SETTLE_MS = 200L
+        private const val CLOCK_VERIFY_DELAY_MS = 650L
+        private const val WATCH_PULSE_INTERVAL_MS = 6_000L
         private const val WATCH_REPOST_GAP_MS = 300L
         private val VIBRATE_PATTERN = longArrayOf(0L, 650L, 350L, 650L, 900L)
     }

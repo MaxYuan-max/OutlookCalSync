@@ -135,5 +135,10 @@ class CalendarRoutingTest {
         assertNull(sourceHashFromCalendarName("outlook_sync_category_1234"))
         assertEquals("9885a2eb7b8ec973", sourceHashFromCalendarName("outlook_sync_source_9885a2eb7b8ec973"))
         assertEquals("9885a2eb7b8ec973", sourceHashFromCalendarName("outlook_sync_source_9885a2eb7b8ec973_category_abcd"))
+
+        assertTrue(isPrimaryLocalCalendarName("outlook_sync"))
+        assertTrue(isPrimaryLocalCalendarName("outlook_sync_category_1234"))
+        assertFalse(isPrimaryLocalCalendarName("outlook_sync_source_9885a2eb7b8ec973"))
+        assertFalse(isPrimaryLocalCalendarName("outlook_sync_source_9885a2eb7b8ec973_category_abcd"))
     }
 }

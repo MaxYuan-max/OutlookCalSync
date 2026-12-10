@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.TimePickerDialog
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -29,8 +30,11 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
@@ -62,7 +66,9 @@ class MainActivity : Activity() {
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in setOf(
                 "last", "auto", "interval", "calSelected", "calKnown",
-                "eveningReminder", "eveningReminderMinute", "reminderMode", "upcomingReminders", "pendingSnooze",
+                "lastSyncAttemptMillis", "nextSyncAlarmMillis",
+                "eveningReminder", "eveningReminderMinute", "reminderMode",
+                "upcomingReminders", "pendingSnooze", "armedClockReminders",
             )
         ) {
             runOnUiThread { refreshStatus() }
@@ -107,6 +113,7 @@ class MainActivity : Activity() {
                     if (minutes == active) return
                     SyncWorker.setInterval(this@MainActivity, minutes)
                     toast(if (minutes == AutoSyncPolicy.NONE) "已关闭自动同步，仅手动同步" else "间隔已改为 ${intervals[pos].second}")
+                    updateReminderModeControls()
                     refreshStatus()
                 }
                 override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -135,7 +142,7 @@ class MainActivity : Activity() {
             }
         }
         root.addView(CheckBox(this).apply {
-            text = "前一晚提醒次日 12:00 前的已同步日程"
+            text = "前一晚提醒次日 12:00 前的主日历已同步日程"
             isChecked = store.eveningReminderEnabled
             setOnCheckedChangeListener { _, checked ->
                 store.eveningReminderEnabled = checked
@@ -146,9 +153,9 @@ class MainActivity : Activity() {
         root.addView(reminderTime)
         root.addView(button("立即测试次日预告") { testEveningReminder() })
 
-        root.addView(label("会议提醒方式（切换后下次同步生效）"))
+        root.addView(label("会议提醒方式（仅对主日历生效，切换后下次同步生效）"))
         testVibrateButton = button("立即测试系统静音闹钟（1 分钟后响）") { testVibrateAlert() }
-        exactAlarmButton = button("授予精准闹钟权限（确保锁屏准时触发）") { requestExactAlarmPermission() }
+        exactAlarmButton = button("授予精准闹钟权限（确保锁屏准时同步和提醒）") { requestExactAlarmPermission() }
         overlayPermissionButton = button("授予悬浮窗权限（确保后台自动设静音闹钟）") { requestOverlayPermission() }
         reminderModeSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -164,6 +171,7 @@ class MainActivity : Activity() {
                     if (chosen == store.reminderMode) return
                     store.reminderMode = chosen
                     MeetingReminderScheduler.scheduleNext(this@MainActivity, store)
+                    MeetingReminderScheduler.preArmIfUnlocked(this@MainActivity, store)
                     updateReminderModeControls()
                     refreshStatus()
                     if (chosen == ReminderMode.SYSTEM_SILENT_ALARM) {
@@ -212,9 +220,11 @@ class MainActivity : Activity() {
         })
         root.addView(button("保存并立即同步") { saveAndSync() })
         root.addView(button("允许后台运行 (忽略电池优化)") { requestBatteryExemption() })
+        root.addView(button("开启自启动 (防 ColorOS 杀后台后停摆)") { openAutoStartSettings() })
         root.addView(button("停止自动同步") {
             SyncWorker.cancel(this)
             intervalSpinner.setSelection(0)
+            updateReminderModeControls()
             refreshStatus()
             toast("已停止自动同步")
         })
@@ -232,6 +242,7 @@ class MainActivity : Activity() {
             WindowInsetsCompat.CONSUMED
         }
         ensurePermissions()
+        SyncWorker.ensureScheduled(this)
         EveningReminder.schedule(this, store)
         MeetingReminderScheduler.scheduleNext(this, store)
         refreshStatus()
@@ -240,8 +251,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         store.listen(prefsListener)
+        SyncWorker.ensureScheduled(this)
         updateReminderModeControls()
         MeetingReminderScheduler.scheduleNext(this, store)
+        MeetingReminderScheduler.preArmIfUnlocked(this, store)
         refreshStatus()
     }
 
@@ -278,9 +291,10 @@ class MainActivity : Activity() {
 
     private fun updateReminderModeControls() {
         val silentAlarm = store.reminderMode == ReminderMode.SYSTEM_SILENT_ALARM
+        val needsExact = silentAlarm || AutoSyncPolicy.activeIntervalMinutes(store.autoSync, store.intervalMinutes) != AutoSyncPolicy.NONE
         testVibrateButton.visibility = if (silentAlarm) View.VISIBLE else View.GONE
         exactAlarmButton.visibility =
-            if (silentAlarm && !MeetingReminderScheduler.canScheduleExactAlarms(this)) View.VISIBLE else View.GONE
+            if (needsExact && !MeetingReminderScheduler.canScheduleExactAlarms(this)) View.VISIBLE else View.GONE
         overlayPermissionButton.visibility =
             if (silentAlarm && !MeetingReminderScheduler.canTriggerBackgroundAlarm(this)) View.VISIBLE else View.GONE
     }
@@ -398,6 +412,19 @@ class MainActivity : Activity() {
             .setData(Uri.parse("package:$packageName")))
     }
 
+    private fun openAutoStartSettings() {
+        val candidates = listOf(
+            Intent("com.oplus.battery.permission.startup.StartupAppListActivity")
+                .setComponent(ComponentName("com.oplus.battery", "com.oplus.startupapp.view.StartupAppListActivity")),
+            Intent().setComponent(ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.parse("package:$packageName")),
+        )
+        for (intent in candidates) {
+            if (runCatching { startActivity(intent) }.isSuccess) return
+        }
+        toast("请在系统设置 → 应用管理 → Outlook Cal Sync 中开启自启动")
+    }
+
     private fun refreshStatus() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         status.text = buildString {
@@ -408,7 +435,17 @@ class MainActivity : Activity() {
             appendLine("失败通知: ${if (notifOk) "可用" else "未授权(同步失败时你收不到提醒, 请在系统设置里允许通知)"}")
             appendLine("Refresh token: ${if (store.refreshToken.isEmpty()) "未设置" else "已保存"}")
             val activeMinutes = AutoSyncPolicy.activeIntervalMinutes(store.autoSync, store.intervalMinutes)
-            appendLine("自动同步: ${if (activeMinutes != AutoSyncPolicy.NONE) "开启, 每 ${intervalLabel(activeMinutes)}" else "无（仅手动同步）"}")
+            appendLine("自动同步: ${if (activeMinutes != AutoSyncPolicy.NONE) "开启, 每 ${intervalLabel(activeMinutes)} (精准闹钟唤醒)" else "无（仅手动同步）"}")
+            if (activeMinutes != AutoSyncPolicy.NONE) {
+                val nextSync = store.nextSyncAlarmMillis
+                val nextSyncText = if (nextSync > 0L) formatDateTime(nextSync) else "待安排"
+                appendLine("下次自动同步: $nextSyncText")
+            }
+            val needsExact = activeMinutes != AutoSyncPolicy.NONE || store.reminderMode == ReminderMode.SYSTEM_SILENT_ALARM
+            if (needsExact) {
+                val exactOk = MeetingReminderScheduler.canScheduleExactAlarms(this@MainActivity)
+                appendLine("精准闹钟: ${if (exactOk) "已授权" else "未授权(省电时可能延迟，请点上方按钮授权)"}")
+            }
             val selectedCount = store.selectedCalendarIds.size
             val knownCount = store.knownCalendarIds.size
             appendLine("同步日历: ${if (knownCount > 0) "已选 $selectedCount / $knownCount 个" else "首次同步时自动选择"}")
@@ -418,16 +455,24 @@ class MainActivity : Activity() {
             appendLine("次日预告: $reminderText")
             appendLine("会议提醒: ${store.reminderMode.label}")
             if (store.reminderMode == ReminderMode.SYSTEM_SILENT_ALARM) {
-                val exactOk = MeetingReminderScheduler.canScheduleExactAlarms(this@MainActivity)
-                appendLine("精准闹钟: ${if (exactOk) "已授权" else "未授权(省电时可能延迟，请点上方按钮授权)"}")
                 val overlayOk = MeetingReminderScheduler.canTriggerBackgroundAlarm(this@MainActivity)
                 appendLine("后台设闹钟(悬浮窗): ${if (overlayOk) "已授权" else "未授权(未授权时后台将回退为手机持续震动)"}")
+                val summary = MeetingReminderScheduler.preArmSummary(store)
+                val preArmText = if (summary.armedBatches == 0 && summary.pendingBatches == 0) {
+                    "未来 18 小时暂无会议"
+                } else {
+                    "已预写 ${summary.armedBatches} 个，待解锁预写 ${summary.pendingBatches} 个"
+                }
+                appendLine("系统闹钟预写(18h): $preArmText")
                 val next = MeetingReminderScheduler.nextPlannedAlert(store)
                 val nextText = if (next == null) "暂无即将到来的会议提醒" else {
                     val t = MeetingReminderScheduler.formatLocalTime(next.fireAtMillis)
                     val firstTitle = next.items.first().title
                     val suffix = if (next.items.size > 1) " 等 ${next.items.size} 个" else ""
-                    "$t ($firstTitle$suffix)"
+                    val armedTag = if (next is NextAlert.Scheduled &&
+                        MeetingReminderPolicy.isBatchArmed(next.items, store.armedClockReminderIds)
+                    ) " [已预写]" else ""
+                    "$t ($firstTitle$suffix)$armedTag"
                 }
                 appendLine("下次闹钟提醒: $nextText")
             }
@@ -435,6 +480,10 @@ class MainActivity : Activity() {
             append("上次同步: ${store.lastResult.ifEmpty { "(尚未运行)" }}")
         }
     }
+
+    private fun formatDateTime(millis: Long): String = Instant.ofEpochMilli(millis)
+        .atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT))
 
     private fun intervalLabel(minutes: Int) = intervals.firstOrNull { it.first == minutes }?.second ?: "$minutes 分钟"
 

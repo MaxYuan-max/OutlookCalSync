@@ -155,7 +155,7 @@ class GraphClient(
             isAllDay = allDay,
             location = o.optJSONObject("location")?.optNonNullString("displayName") ?: "",
             description = formatted.description,
-            reminderMinutes = if (o.optBoolean("isReminderOn") && !o.isNull("reminderMinutesBeforeStart"))
+            reminderMinutes = if (isDefaultCalendar && o.optBoolean("isReminderOn") && !o.isNull("reminderMinutesBeforeStart"))
                 o.getInt("reminderMinutesBeforeStart") else null,
             showAs = o.optNonNullString("showAs"),
             response = o.optJSONObject("responseStatus")?.optNonNullString("response") ?: "",

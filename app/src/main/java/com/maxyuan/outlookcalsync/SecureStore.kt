@@ -32,6 +32,14 @@ class SecureStore(context: Context) {
         get() = prefs.getString("last", "") ?: ""
         set(v) = prefs.edit().putString("last", v).apply()
 
+    var lastSyncAttemptMillis: Long
+        get() = prefs.getLong("lastSyncAttemptMillis", 0L)
+        set(v) = prefs.edit().putLong("lastSyncAttemptMillis", v).apply()
+
+    var nextSyncAlarmMillis: Long
+        get() = prefs.getLong("nextSyncAlarmMillis", 0L)
+        set(v) = prefs.edit().putLong("nextSyncAlarmMillis", v).apply()
+
     var intervalMinutes: Int
         get() = prefs.getInt("interval", 15)
         set(v) = prefs.edit().putInt("interval", v).apply()
@@ -98,6 +106,10 @@ class SecureStore(context: Context) {
     var pendingSnoozeJson: String
         get() = prefs.getString("pendingSnooze", "") ?: ""
         set(v) = prefs.edit().putString("pendingSnooze", v).apply()
+
+    var armedClockReminderIds: Set<String>
+        get() = prefs.getStringSet("armedClockReminders", null)?.let(::HashSet) ?: emptySet()
+        set(v) = prefs.edit().putStringSet("armedClockReminders", HashSet(v)).apply()
 
     var eveningReminderEnabled: Boolean
         get() = prefs.getBoolean("eveningReminder", true)

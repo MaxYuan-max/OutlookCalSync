@@ -63,8 +63,11 @@ internal object EveningReminder {
         val pending = PendingIntent.getBroadcast(
             context, ALARM_REQUEST, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        // 前一晚的预览不要求精确闹钟权限；系统省电时可能略晚。
-        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, plan.at.toEpochMilli(), pending)
+        if (MeetingReminderScheduler.canScheduleExactAlarms(context)) {
+            manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, plan.at.toEpochMilli(), pending)
+        } else {
+            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, plan.at.toEpochMilli(), pending)
+        }
     }
 
     fun show(

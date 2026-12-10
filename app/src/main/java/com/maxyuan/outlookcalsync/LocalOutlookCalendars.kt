@@ -30,7 +30,7 @@ internal fun loadOutlookCalendars(resolver: ContentResolver): MutableMap<String,
 internal fun loadOutlookCalendarIds(resolver: ContentResolver): MutableMap<String, Long> =
     loadOutlookCalendars(resolver).mapValuesTo(HashMap()) { it.value.id }
 
-/** 日历中已导入的记录是最近一次同步过滤后的结果，无须另外向 Outlook 发请求。 */
+/** 日历中已导入的记录是最近一次同步过滤后的结果，无须另外向 Outlook 发请求；仅汇总主日历，不包含非主日历。 */
 internal fun loadMorningDigest(
     resolver: ContentResolver,
     window: MorningWindow,
@@ -38,8 +38,13 @@ internal fun loadMorningDigest(
 ): List<MorningEvent> {
     if (selectedCalendarIds.isEmpty()) return emptyList()
     val selectedSources = selectedCalendarIds.mapTo(HashSet(), ::sourceCalendarHash)
+    val primaryCalendarIds = loadOutlookCalendars(resolver)
+        .filterKeys(::isPrimaryLocalCalendarName)
+        .values
+        .map { it.id }
+        .distinct()
     val result = ArrayList<MorningEvent>()
-    for (ids in loadOutlookCalendarIds(resolver).values.distinct().chunked(200)) {
+    for (ids in primaryCalendarIds.chunked(200)) {
         val placeholders = ids.joinToString(",") { "?" }
         val args = ids.map(Long::toString) + listOf(
             window.startMillis.toString(), window.noonMillis.toString(),

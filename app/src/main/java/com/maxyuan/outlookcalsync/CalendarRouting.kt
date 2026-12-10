@@ -34,6 +34,9 @@ internal fun sourceHashFromCalendarName(name: String): String? {
     return name.removePrefix(prefix).substringBefore("_category_").takeIf { it.isNotEmpty() }
 }
 
+internal fun isPrimaryLocalCalendarName(name: String): Boolean =
+    sourceHashFromCalendarName(name) == null
+
 /** 先按 Outlook 日历 ID 隔离，再按需在各自来源内按分类拆分。 */
 internal class CalendarRouting(
     sources: List<OutlookCalendar>,
