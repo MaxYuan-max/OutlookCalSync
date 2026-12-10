@@ -226,6 +226,16 @@ class CalendarWriter(context: Context, private val store: SecureStore) {
         return removed
     }
 
+    /** 清理所有非主日历对应的系统本地日历（如 Outlook · People Watch），非主日历仅缓存在 App 内。 */
+    internal fun deleteNonPrimaryCalendars(): Int {
+        val nonPrimaryIds = loadOutlookCalendars(cr)
+            .filterKeys { !isPrimaryLocalCalendarName(it) }
+            .values
+            .map { it.id }
+            .distinct()
+        return if (nonPrimaryIds.isEmpty()) 0 else deleteCalendars(nonPrimaryIds)
+    }
+
     private fun migrateOutOfWindowEvent(
         oldEventId: Long,
         sourceCalId: Long,

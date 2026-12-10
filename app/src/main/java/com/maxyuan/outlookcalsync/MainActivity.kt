@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     private lateinit var testVibrateButton: Button
     private lateinit var exactAlarmButton: Button
     private lateinit var overlayPermissionButton: Button
+    private lateinit var peopleWatchButton: Button
     private lateinit var windows: EditText
 
     private val reminderModes = listOf(
@@ -66,7 +67,7 @@ class MainActivity : Activity() {
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in setOf(
                 "last", "auto", "interval", "calSelected", "calKnown",
-                "lastSyncAttemptMillis", "nextSyncAlarmMillis",
+                "lastSyncAttemptMillis", "nextSyncAlarmMillis", "secondaryCacheUpdatedAt",
                 "eveningReminder", "eveningReminderMinute", "reminderMode",
                 "upcomingReminders", "pendingSnooze", "armedClockReminders",
             )
@@ -123,6 +124,12 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "Outlook → 系统日历"; textSize = 20f; gravity = Gravity.START
         })
+        peopleWatchButton = button("查看 People Watch 日程") {
+            startActivity(Intent(this, PeopleWatchActivity::class.java))
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = 20
+        }
+        root.addView(peopleWatchButton)
         root.addView(label("Tenant ID")); root.addView(tenant)
         root.addView(label("Client ID")); root.addView(client)
         root.addView(label("Refresh token (加密保存在本机)")); root.addView(token)
@@ -427,6 +434,15 @@ class MainActivity : Activity() {
 
     private fun refreshStatus() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val pwSnap = SecondaryCalendarStore.load(applicationContext)
+        val pwTodayCount = PeopleWatchTimeline.eventsOnDate(
+            pwSnap.events, LocalDate.now(ZoneId.systemDefault()), ZoneId.systemDefault(),
+        ).size
+        peopleWatchButton.text = if (pwSnap.events.isEmpty()) {
+            "查看 People Watch 日程（不写入系统日历）"
+        } else {
+            "查看 People Watch 日程（今日 $pwTodayCount 条 / 共缓存 ${pwSnap.events.size} 条）"
+        }
         status.text = buildString {
             appendLine("日历权限: ${if (hasCalendarPermission()) "已授权" else "未授权"}")
             appendLine("电池优化: ${if (pm.isIgnoringBatteryOptimizations(packageName)) "已忽略" else "未忽略(后台可能被杀)"}")

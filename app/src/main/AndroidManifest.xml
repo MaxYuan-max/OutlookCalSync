@@ -44,6 +44,21 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".PeopleWatchActivity"
+            android:exported="true"
+            android:icon="@drawable/ic_people_watch"
+            android:label="People Watch"
+            android:launchMode="singleTop"
+            android:taskAffinity="com.maxyuan.outlookcalsync.peoplewatch"
+            android:theme="@style/PeopleWatchTheme"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name=".BootReceiver"
             android:exported="false">
@@ -91,5 +106,24 @@
             android:name=".MeetingAlertService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <receiver
+            android:name=".PeopleWatchWidgetProvider"
+            android:exported="true"
+            android:label="@string/pw_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.maxyuan.outlookcalsync.PW_WIDGET_TOGGLE_DAY" />
+                <action android:name="com.maxyuan.outlookcalsync.PW_WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/people_watch_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".PeopleWatchWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
     </application>
 </manifest>

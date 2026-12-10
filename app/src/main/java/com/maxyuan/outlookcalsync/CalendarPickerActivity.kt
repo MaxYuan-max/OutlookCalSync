@@ -36,7 +36,7 @@ class CalendarPickerActivity : Activity() {
             text = "选择同步的日历"; textSize = 20f; gravity = Gravity.START
         })
         root.addView(TextView(this).apply {
-            text = "默认勾选你自己的日历，别人共享给你的不会自动勾选。"
+            text = "默认勾选你自己的日历，别人共享给你的不会自动勾选。主日历写入系统日历；非主日历（如 People Watch）仅缓存在 App 内，可通过 People Watch 独立入口或桌面小组件查看。"
             setPadding(0, 8, 0, 8)
         })
         status = TextView(this).apply { setPadding(0, 4, 0, 4) }

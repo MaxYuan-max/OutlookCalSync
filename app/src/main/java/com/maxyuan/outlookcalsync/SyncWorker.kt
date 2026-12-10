@@ -136,8 +136,11 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     return SyncOutcome.SUCCESS
                 }
                 val rules = store.filterRules()
-                val events = ArrayList<OutlookEvent>()
                 val primaryEvents = ArrayList<OutlookEvent>()
+                val primarySources = ArrayList<OutlookCalendar>()
+                val secondaryEvents = ArrayList<SecondaryEvent>()
+                val selectedSecondary = selection.selected.filter { !it.isDefault }
+                val succeededSecondary = ArrayList<OutlookCalendar>()
                 val skipped = HashMap<String, Int>()
                 val succeededSources = ArrayList<OutlookCalendar>()
                 val failures = ArrayList<CalendarFailure>()
@@ -148,13 +151,20 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                             token, cal.id, winStartInstant, winEndInstant, cal.displayName, cal.isDefault,
                         )
                         succeededSources += cal
-                        for (event in fetched) {
-                            val reason = rules.reason(event, isDefaultCalendar = cal.isDefault)
-                            if (reason == null) {
-                                events += event
-                                if (cal.isDefault) primaryEvents += event
-                            } else {
-                                skipped[reason] = (skipped[reason] ?: 0) + 1
+                        if (cal.isDefault) {
+                            primarySources += cal
+                            for (event in fetched) {
+                                val reason = rules.reason(event, isDefaultCalendar = true)
+                                if (reason == null) {
+                                    primaryEvents += event
+                                } else {
+                                    skipped[reason] = (skipped[reason] ?: 0) + 1
+                                }
+                            }
+                        } else {
+                            succeededSecondary += cal
+                            for (event in fetched) {
+                                secondaryEvents += SecondaryCalendarPolicy.fromOutlookEvent(event, cal.displayName)
                             }
                         }
                     } catch (e: CancellationException) {
@@ -172,23 +182,47 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     throw GraphException(msg, needsUser = failures.any { it.needsUser })
                 }
                 checkCancelled()
-                val s = CalendarWriter(appContext, store).sync(succeededSources, events, winStart, winEnd)
-                MeetingReminderScheduler.updateFromSync(appContext, primaryEvents, store)
+                val writer = CalendarWriter(appContext, store)
+                val s = if (primarySources.isNotEmpty()) {
+                    writer.sync(primarySources, primaryEvents, winStart, winEnd)
+                } else {
+                    SyncStats(0, 0, 0, 0)
+                }
+                // 非主日历仅缓存在 App 内查看，同步时自动移除系统日历中遗留的非主日历副本。
+                val cleanedNonPrimary = writer.deleteNonPrimaryCalendars()
+                if (primarySources.isNotEmpty()) {
+                    MeetingReminderScheduler.updateFromSync(appContext, primaryEvents, store)
+                }
+                val previousSecondary = SecondaryCalendarStore.load(appContext)
+                val nextSnapshot = SecondaryCalendarPolicy.mergeSnapshot(
+                    previous = previousSecondary,
+                    selectedSecondary = selectedSecondary,
+                    succeededSecondary = succeededSecondary,
+                    fetchedEvents = secondaryEvents,
+                    nowMillis = System.currentTimeMillis(),
+                )
+                SecondaryCalendarStore.save(appContext, nextSnapshot)
+                store.secondaryCacheUpdatedAt = nextSnapshot.updatedAtMillis
+                PeopleWatchWidgetProvider.refreshAll(appContext)
+
                 val filterText = if (skipped.isEmpty()) "" else
                     ", 已过滤 ${skipped.values.sum()} (拒绝 ${skipped["declined"] ?: 0}/外出 ${skipped["oof"] ?: 0}/" +
                         "空闲 ${skipped["free"] ?: 0}/时段 ${skipped["window"] ?: 0})"
+                val secondaryText = if (selectedSecondary.isEmpty()) "" else
+                    ", People Watch 缓存 ${nextSnapshot.events.size} 条"
+                val cleanedText = if (cleanedNonPrimary > 0) ", 已从系统日历移除 $cleanedNonPrimary 个非主日历" else ""
                 if (failures.isNotEmpty()) {
                     val failSummary = failures.joinToString("; ") { it.message }
                     val needsUser = failures.any { it.needsUser }
                     store.lastResult = "${now()} 部分成功 (${succeededSources.size}/${selection.selected.size} 个日历): " +
-                        "写入 ${events.size} 条, 新增 ${s.added}, 更新 ${s.updated}, 删除 ${s.deleted}, 无变化 ${s.unchanged}$filterText; " +
+                        "主日历写入 ${primaryEvents.size} 条 (新增 ${s.added}/更新 ${s.updated}/删除 ${s.deleted}/无变化 ${s.unchanged})$filterText$secondaryText$cleanedText; " +
                         "失败: $failSummary"
                     recordFailure(appContext, store, needsUser, failSummary)
                     return if (needsUser) SyncOutcome.FAILURE else retryIfEnabled(store)
                 }
                 val calPrefix = if (succeededSources.size > 1) "${succeededSources.size} 个日历, " else ""
-                store.lastResult = "${now()} 成功: ${calPrefix}写入 ${events.size} 条, 新增 ${s.added}, 更新 ${s.updated}, " +
-                    "删除 ${s.deleted}, 无变化 ${s.unchanged}$filterText"
+                store.lastResult = "${now()} 成功: ${calPrefix}主日历写入 ${primaryEvents.size} 条, 新增 ${s.added}, 更新 ${s.updated}, " +
+                    "删除 ${s.deleted}, 无变化 ${s.unchanged}$filterText$secondaryText$cleanedText"
                 recordSuccess(appContext, store)
                 SyncOutcome.SUCCESS
             } catch (e: CancellationException) {

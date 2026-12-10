@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0F766E"
+        android:pathData="M24,8 L84,8 C92.8,8 100,15.2 100,24 L100,84 C100,92.8 92.8,100 84,100 L24,100 C15.2,100 8,92.8 8,84 L8,24 C8,15.2 15.2,8 24,8 Z" />
+    <!-- Top subtle timeline header bar -->
+    <path
+        android:fillColor="#14B8A6"
+        android:pathData="M24,26 L84,26 C86.2,26 88,27.8 88,30 L88,36 L20,36 L20,30 C20,27.8 21.8,26 24,26 Z" />
+    <!-- Vertical hour axis line -->
+    <path
+        android:fillColor="#99F6E4"
+        android:pathData="M26,42 L28.5,42 L28.5,84 L26,84 Z" />
+    <!-- Parallel overlapping timeline blocks -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,44 L58,44 C59.7,44 61,45.3 61,47 L61,61 C61,62.7 59.7,64 58,64 L34,64 C32.3,64 31,62.7 31,61 L31,47 C31,45.3 32.3,44 34,44 Z" />
+    <path
+        android:fillColor="#CCFBF1"
+        android:pathData="M67,48 L85,48 C86.7,48 88,49.3 88,51 L88,73 C88,74.7 86.7,76 85,76 L67,76 C65.3,76 64,74.7 64,73 L64,51 C64,49.3 65.3,48 67,48 Z" />
+    <path
+        android:fillColor="#5EEAD4"
+        android:pathData="M34,68 L58,68 C59.7,68 61,69.3 61,71 L61,81 C61,82.7 59.7,84 58,84 L34,84 C32.3,84 31,82.7 31,81 L31,71 C31,69.3 32.3,68 34,68 Z" />
+</vector>

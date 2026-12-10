@@ -40,6 +40,18 @@ class SecureStore(context: Context) {
         get() = prefs.getLong("nextSyncAlarmMillis", 0L)
         set(v) = prefs.edit().putLong("nextSyncAlarmMillis", v).apply()
 
+    var secondaryCacheUpdatedAt: Long
+        get() = prefs.getLong("secondaryCacheUpdatedAt", 0L)
+        set(v) = prefs.edit().putLong("secondaryCacheUpdatedAt", v).apply()
+
+    var peopleWatchHideUnknown: Boolean
+        get() = prefs.getBoolean("peopleWatchHideUnknown", false)
+        set(v) = prefs.edit().putBoolean("peopleWatchHideUnknown", v).apply()
+
+    var peopleWatchTimelineMode: Boolean
+        get() = prefs.getBoolean("peopleWatchTimelineMode", false)
+        set(v) = prefs.edit().putBoolean("peopleWatchTimelineMode", v).apply()
+
     var intervalMinutes: Int
         get() = prefs.getInt("interval", 15)
         set(v) = prefs.edit().putInt("interval", v).apply()

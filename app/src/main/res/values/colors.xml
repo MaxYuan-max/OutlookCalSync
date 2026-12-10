@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="pw_widget_bg">#F7FFFFFF</color>
+    <color name="pw_widget_border">#FFE2E8F0</color>
+    <color name="pw_widget_chip_bg">#FFE2E8F0</color>
+    <color name="pw_widget_text_primary">#FF0F172A</color>
+    <color name="pw_widget_text_secondary">#FF475569</color>
+    <color name="pw_widget_accent">#FF0F766E</color>
+</resources>
