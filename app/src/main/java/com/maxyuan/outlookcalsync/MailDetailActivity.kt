@@ -1,28 +1,20 @@
 package com.maxyuan.outlookcalsync
 
-import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Bundle
-import android.text.TextUtils
 import android.util.Base64
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.core.content.FileProvider
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import androidx.core.net.toUri
+import androidx.core.view.isVisible
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.Locale
@@ -34,13 +26,13 @@ import kotlin.concurrent.thread
  * - 自动跨文件夹补全同一 conversationId 的往来邮件（含「已发送」回复），并优先使用 Exchange uniqueBody 折叠引用历史；
  * - 禁 JS 沙盒渲染，支持按需加载远程图片、内联 cid 图片及每封邮件独立附件下载。
  */
-class MailDetailActivity : Activity() {
+class MailDetailActivity : MailScreen() {
     private lateinit var store: SecureStore
-    private lateinit var palette: UiPalette
     private lateinit var folderLabelView: TextView
-    private lateinit var surfaceToggleBtn: TextView
-    private lateinit var expandAllBtn: TextView
-    private lateinit var readToggleBtn: TextView
+    private lateinit var surfaceToggleBtn: ImageButton
+    private lateinit var expandAllBtn: ImageButton
+    private lateinit var readToggleBtn: ImageButton
+    private lateinit var refreshBtn: ImageButton
     private lateinit var htmlBanner: LinearLayout
     private lateinit var webView: WebView
 
@@ -63,7 +55,6 @@ class MailDetailActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SecureStore(this)
-        palette = UiPalette.from(this)
         darkHtmlBody = store.mailDarkHtmlBody
         buildUi()
         loadIntentConversation(intent)
@@ -85,74 +76,49 @@ class MailDetailActivity : Activity() {
     }
 
     private fun buildUi() {
-        val surfaceColor = if (palette.isNight) 0xFF121417.toInt() else Color.WHITE
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(surfaceColor)
+        val root = column()
+        val toolbar = row().apply {
+            pad(4, 4)
+            addView(action(R.drawable.mail_back, "返回") { finish() })
+            folderLabelView = label("", 16f, ink, true)
+            addView(folderLabelView, fillWidth())
+            surfaceToggleBtn = action(R.drawable.mail_light, "切换正文底色") { toggleHtmlSurface() }
+            expandAllBtn = action(R.drawable.mail_expand, "展开对话") { toggleExpandAll() }
+            readToggleBtn = action(R.drawable.mail_unread, "标为未读") { toggleLocalRead() }
+            refreshBtn = action(R.drawable.mail_refresh, "刷新邮件") { loadThreadExtrasAsync(forceRefresh = true) }
+            addView(surfaceToggleBtn)
+            addView(expandAllBtn)
+            addView(readToggleBtn)
+            addView(refreshBtn)
         }
-
-        // Top toolbar
-        val toolbar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(surfaceColor)
-            setPadding(dp(8), dp(8), dp(12), dp(8))
-        }
-        val backBtn = TextView(this).apply {
-            text = "‹"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
-            setTextColor(palette.textPrimary)
-            setPadding(dp(8), dp(2), dp(10), dp(2))
-            setOnClickListener { finish() }
-        }
-        folderLabelView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(palette.textSecondary)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        surfaceToggleBtn = pillButton("亮底", palette.chipBg, palette.textSecondary) { toggleHtmlSurface() }
-        expandAllBtn = pillButton("全展", palette.chipBg, palette.textPrimary) { toggleExpandAll() }
-        readToggleBtn = pillButton("标未读", palette.chipBg, palette.textPrimary) { toggleLocalRead() }
-        val reloadBtn = pillButton("刷新", palette.chipBg, palette.textPrimary) { loadThreadExtrasAsync(forceRefresh = true) }
-
-        toolbar.addView(backBtn)
-        toolbar.addView(folderLabelView)
-        toolbar.addView(surfaceToggleBtn)
-        toolbar.addView(spacer(dp(5)))
-        toolbar.addView(expandAllBtn)
-        toolbar.addView(spacer(dp(5)))
-        toolbar.addView(readToggleBtn)
-        toolbar.addView(spacer(dp(5)))
-        toolbar.addView(reloadBtn)
         root.addView(toolbar)
-
-        // Controls banner (remote images + dark/light HTML body surface toggle)
-        htmlBanner = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(surfaceColor)
-            setPadding(dp(16), dp(2), dp(16), dp(8))
+        root.addView(line())
+        htmlBanner = row().apply {
+            setBackgroundColor(wash)
+            setPadding(dp(16), 0, dp(6), 0)
+            addView(symbol(R.drawable.mail_shield, secondary, 18))
+            addView(label("已拦截远程图片", 13f, secondary).apply {
+                maxLines = 2
+                pad(8, 4)
+            }, fillWidth())
+            addView(label("显示图片", 14f, accent, true).apply {
+                minimumHeight = dp(48)
+                gravity = android.view.Gravity.CENTER
+                pad(12, 0)
+                background = ripple(radius = 12)
+                isFocusable = true
+                setOnClickListener {
+                    allowRemoteImages = true
+                    renderConversation()
+                }
+            })
             visibility = View.GONE
         }
         root.addView(htmlBanner)
-
-        // Single unified Outlook-style conversation WebView
-        webView = WebView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            setBackgroundColor(surfaceColor)
-        }
+        webView = WebView(this).apply { setBackgroundColor(paper) }
         configureWebView(webView)
-        root.addView(webView)
-
-        setContentView(root)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            WindowInsetsCompat.CONSUMED
-        }
+        root.addView(webView, fillHeight())
+        showScreen(root)
     }
 
     private fun loadIntentConversation(intent: Intent?) {
@@ -223,22 +189,26 @@ class MailDetailActivity : Activity() {
     }
 
     private fun updateToolbarButtons() {
-        folderLabelView.text = if (syncingThread) "$baseFolderLabel · 同步中" else baseFolderLabel
-
-        val showSurfaceToggle = palette.isNight && MailConversationRenderer.hasAnyHtmlBody(threadMessages, bodiesById)
-        surfaceToggleBtn.visibility = if (showSurfaceToggle) View.VISIBLE else View.GONE
-        surfaceToggleBtn.text = if (darkHtmlBody) "亮底" else "深底"
-
-        val multi = threadMessages.size > 1
-        expandAllBtn.visibility = if (multi) View.VISIBLE else View.GONE
-        expandAllBtn.text = if (expandAllOverride == true) "收起" else "全展"
+        fun ImageButton.describe(icon: Int, label: String) {
+            setImageResource(icon)
+            contentDescription = label
+            tooltipText = label
+        }
+        folderLabelView.text = if (syncingThread) "同步中…" else baseFolderLabel
+        refreshBtn.isEnabled = !syncingThread
+        refreshBtn.alpha = if (syncingThread) .4f else 1f
+        surfaceToggleBtn.isVisible = night && MailConversationRenderer.hasAnyHtmlBody(threadMessages, bodiesById)
+        if (darkHtmlBody) surfaceToggleBtn.describe(R.drawable.mail_light, "使用浅色正文")
+        else surfaceToggleBtn.describe(R.drawable.mail_dark, "使用深色正文")
+        expandAllBtn.isVisible = threadMessages.size > 1
+        if (expandAllOverride == true) expandAllBtn.describe(R.drawable.mail_collapse, "收起历史邮件")
+        else expandAllBtn.describe(R.drawable.mail_expand, "展开全部邮件")
 
         val state = MailStore.loadReadState(applicationContext)
-        val tracked = localThreadMessages.ifEmpty { threadMessages }
-        val allRead = tracked.all { MailPolicy.isEffectivelyRead(it, state) }
-        readToggleBtn.text = if (allRead) "标未读" else "标已读"
-        readToggleBtn.setTextColor(if (allRead) palette.textPrimary else Color.WHITE)
-        readToggleBtn.background = roundedRect(if (allRead) palette.chipBg else palette.todayBlue, dp(14).toFloat())
+        val allRead = localThreadMessages.ifEmpty { threadMessages }.all { MailPolicy.isEffectivelyRead(it, state) }
+        if (allRead) readToggleBtn.describe(R.drawable.mail_unread, "在本机标为未读")
+        else readToggleBtn.describe(R.drawable.mail_read, "在本机标为已读")
+        readToggleBtn.setColorFilter(if (allRead) ink else accent)
     }
 
     private fun toggleHtmlSurface() {
@@ -269,7 +239,7 @@ class MailDetailActivity : Activity() {
     }
 
     private fun renderConversation() {
-        renderBanner()
+        htmlBanner.isVisible = !allowRemoteImages && MailConversationRenderer.hasAnyRemoteImages(threadMessages, bodiesById)
         val html = MailConversationRenderer.renderConversationHtml(
             ConversationRenderInput(
                 messages = threadMessages,
@@ -279,33 +249,13 @@ class MailDetailActivity : Activity() {
                 initiallyExpandedIds = initiallyExpandedIds,
                 targetMessageId = targetMessageId,
                 expandAllOverride = expandAllOverride,
-                isNightTheme = palette.isNight,
+                isNightTheme = night,
                 darkHtmlBody = darkHtmlBody,
                 sentFolderId = store.mailSentFolderId,
             ),
         )
         webView.settings.blockNetworkLoads = !allowRemoteImages
         webView.loadDataWithBaseURL("https://outlook.local/", html, "text/html", "UTF-8", null)
-    }
-
-    private fun renderBanner() {
-        htmlBanner.removeAllViews()
-        val hasRemote = !allowRemoteImages && MailConversationRenderer.hasAnyRemoteImages(threadMessages, bodiesById)
-        if (!hasRemote) {
-            htmlBanner.visibility = View.GONE
-            return
-        }
-        htmlBanner.visibility = View.VISIBLE
-        htmlBanner.addView(TextView(this).apply {
-            text = "已拦截远程图片"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(palette.textSecondary)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        htmlBanner.addView(pillButton("显示图片", palette.todayBlue, Color.WHITE) {
-            allowRemoteImages = true
-            renderConversation()
-        })
     }
 
     /** 后台跨文件夹补全完整对话（含「已发送」回复与 uniqueBody），并补齐正文、附件列表与内联 cid 图片。 */
@@ -539,7 +489,7 @@ class MailDetailActivity : Activity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             useWideViewPort = false
             loadWithOverviewMode = false
-            textZoom = 92
+            textZoom = (resources.configuration.fontScale * 100).toInt().coerceAtLeast(85)
             builtInZoomControls = true
             displayZoomControls = false
             blockNetworkLoads = true
@@ -562,7 +512,7 @@ class MailDetailActivity : Activity() {
                         val msgIdx = uri.host?.toIntOrNull()
                         val link = msgIdx?.let { threadMessages.getOrNull(it)?.webLink }.orEmpty()
                         if (link.isNotBlank()) {
-                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, link.toUri())) }
                                 .onFailure { toast("无法打开网页链接") }
                         }
                     }
@@ -634,37 +584,6 @@ class MailDetailActivity : Activity() {
             .onFailure { toast("未找到可打开此附件的应用") }
     }
 
-    private fun pillButton(label: String, bgColor: Int, textColor: Int, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(textColor)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = roundedRect(bgColor, dp(14).toFloat())
-            setOnClickListener { onClick() }
-        }
-
-    private fun spacer(widthPx: Int): View = View(this).apply {
-        layoutParams = LinearLayout.LayoutParams(widthPx, 1)
-    }
-
-    private fun roundedRect(
-        fillColor: Int,
-        radiusPx: Float,
-        strokeColor: Int = Color.TRANSPARENT,
-        strokeWidthPx: Int = 0,
-    ): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = radiusPx
-        setColor(fillColor)
-        if (strokeWidthPx > 0 && strokeColor != Color.TRANSPARENT) {
-            setStroke(strokeWidthPx, strokeColor)
-        }
-    }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     companion object {
         const val EXTRA_MESSAGE_ID = "mail_message_id"

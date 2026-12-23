@@ -38,6 +38,31 @@ class MailConversationRendererTest {
         hasCachedBody = true,
     )
 
+    @Test fun readerEscapesFileAndSenderLabelsAndKeepsNonInlineIndices() {
+        val mail = msg("m", "Alice Park", subject = "<Draft> & notes", hasAttachments = true)
+        val attachment = MailAttachmentMeta("a", "a <b>&.pdf", "application/pdf", 2048, false, "")
+        val html = MailConversationRenderer.renderConversationHtml(
+            ConversationRenderInput(
+                messages = listOf(mail),
+                bodiesById = mapOf("m" to MailBody("html", "<p>Hello</p>")),
+                attachmentsById = mapOf("m" to listOf(attachment.copy(isInline = true), attachment)),
+                cidMapsById = emptyMap(),
+                initiallyExpandedIds = setOf("m"),
+                targetMessageId = "m",
+                expandAllOverride = null,
+                isNightTheme = true,
+                darkHtmlBody = false,
+            ),
+        )
+        assertTrue(html.contains("&lt;Draft&gt; &amp; notes"))
+        assertTrue(html.contains(">AP</div>"))
+        assertTrue(html.contains("a &lt;b&gt;&amp;.pdf"))
+        assertTrue(html.contains(">PDF</span>"))
+        assertTrue(html.contains("outlook-att://0/0"))
+        assertFalse(html.contains("outlook-att://0/1"))
+        assertFalse(html.contains("html-surface dark-body"))
+    }
+
     @Test fun splitsModernOutlookMobileExchangeWordHtmlAndGmailQuotedReplies() {
         // Real Outlook Mobile / Exchange x_ prefixed container
         val mobileHtml = """

@@ -1,0 +1,8 @@
+<resources>
+    <style name="MailTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#111821</item>
+        <item name="android:colorAccent">#8BB9FF</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

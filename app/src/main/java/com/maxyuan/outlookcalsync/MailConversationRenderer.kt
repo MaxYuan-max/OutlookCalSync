@@ -5,7 +5,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.abs
 
 internal data class ConversationRenderInput(
     val messages: List<CachedMailMessage>,
@@ -73,23 +72,6 @@ internal object MailConversationRenderer {
     private val HEX_COLOR = Regex("""^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$""")
     private val RGB_COLOR = Regex("""^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)$""", RegexOption.IGNORE_CASE)
 
-    private val AVATAR_COLORS_DARK = listOf(
-        "#132A3A" to "#93C5FD",
-        "#112D2B" to "#5EEAD4",
-        "#261E3A" to "#C4B5FD",
-        "#332414" to "#FDBA74",
-        "#172D1F" to "#86EFAC",
-        "#341A29" to "#F9A8D4",
-    )
-
-    private val AVATAR_COLORS_LIGHT = listOf(
-        "#DBEAFE" to "#1D4ED8",
-        "#CCFBF1" to "#0F766E",
-        "#EDE9FE" to "#6D28D9",
-        "#FFEDD5" to "#C2410C",
-        "#DCFCE7" to "#15803D",
-        "#FCE7F3" to "#BE185D",
-    )
 
     fun hasAnyRemoteImages(messages: List<CachedMailMessage>, bodiesById: Map<String, MailBody>): Boolean =
         messages.any { m ->
@@ -321,25 +303,6 @@ internal object MailConversationRenderer {
 
         val dark = input.isNightTheme
         val adaptDarkBody = dark && input.darkHtmlBody
-        val surfaceBg = if (dark) "#121417" else "#FFFFFF"
-        val subtleBg = if (dark) "#1A1E24" else "#F5F7FA"
-        val stackBg = if (dark) "#181C22" else "#F8FAFC"
-        val divider = if (dark) "#242933" else "#E5E7EB"
-        val textPrimary = if (dark) "#F3F4F6" else "#111827"
-        val textSecondary = if (dark) "#9CA3AF" else "#4B5563"
-        val textMuted = if (dark) "#6B7280" else "#8B95A5"
-        val accent = if (dark) "#6CB4FF" else "#0078D4"
-        val chipBg = if (dark) "#222730" else "#EFF3F8"
-        val sentPillBg = if (dark) "#162A3E" else "#E6F2FB"
-        val sentPillFg = if (dark) "#7CC4FA" else "#0067B8"
-        val htmlSurfaceBg = if (adaptDarkBody) "#121417" else "#FFFFFF"
-        val htmlSurfaceFg = if (adaptDarkBody) "#E5E7EB" else "#111827"
-        val htmlBandStyle = if (dark && !adaptDarkBody) {
-            "border-top:1px solid $divider;border-bottom:1px solid $divider;margin:4px 0 6px 0;padding:10px 16px;"
-        } else {
-            "padding:4px 16px 10px 16px;"
-        }
-        val avatarPalette = if (dark) AVATAR_COLORS_DARK else AVATAR_COLORS_LIGHT
 
         val subject = msgs.first().subject.ifBlank { msgs.last().subject }
         val isMulti = msgs.size > 1
@@ -355,325 +318,7 @@ internal object MailConversationRenderer {
             <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0">
-            <style>
-              * { box-sizing: border-box; }
-              html, body {
-                margin: 0;
-                padding: 0;
-                width: 100%;
-                overflow-x: hidden;
-                background: $surfaceBg;
-                color: $textPrimary;
-                font-family: -apple-system, Roboto, "Noto Sans CJK SC", sans-serif;
-                -webkit-text-size-adjust: 100%;
-              }
-              .conv-stream {
-                width: 100%;
-                padding-bottom: 36px;
-              }
-              .thread-head {
-                padding: 8px 16px 12px 16px;
-                border-bottom: 1px solid $divider;
-              }
-              .thread-subject {
-                font-size: 18px;
-                font-weight: 700;
-                line-height: 1.32;
-                color: $textPrimary;
-                word-wrap: break-word;
-                margin: 0;
-              }
-              .thread-meta {
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                gap: 6px;
-                margin-top: 7px;
-              }
-              .pill {
-                display: inline-block;
-                font-size: 11px;
-                font-weight: 600;
-                padding: 2px 8px;
-                border-radius: 6px;
-                background: $chipBg;
-                color: $textSecondary;
-              }
-              .pill-sent {
-                background: $sentPillBg;
-                color: $sentPillFg;
-              }
-              details.msg-row {
-                background: $surfaceBg;
-                border-bottom: 1px solid $divider;
-              }
-              summary.msg-summary {
-                list-style: none;
-                display: flex;
-                align-items: flex-start;
-                gap: 11px;
-                padding: 11px 16px;
-                cursor: pointer;
-                -webkit-tap-highlight-color: transparent;
-              }
-              summary.msg-summary::-webkit-details-marker { display: none; }
-              .avatar {
-                width: 34px;
-                height: 34px;
-                min-width: 34px;
-                border-radius: 50%;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                font-size: 14px;
-                font-weight: 700;
-                margin-top: 1px;
-              }
-              .sum-main {
-                flex: 1;
-                min-width: 0;
-              }
-              .sum-top {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 8px;
-              }
-              .sender-wrap {
-                display: flex;
-                align-items: center;
-                gap: 6px;
-                min-width: 0;
-                flex: 1;
-              }
-              .sender {
-                font-size: 14.5px;
-                font-weight: 600;
-                color: $textPrimary;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-              }
-              .mini-tag {
-                flex-shrink: 0;
-                font-size: 10px;
-                font-weight: 600;
-                padding: 1px 6px;
-                border-radius: 4px;
-                background: $chipBg;
-                color: $textSecondary;
-              }
-              .mini-tag-sent {
-                background: $sentPillBg;
-                color: $sentPillFg;
-              }
-              .time {
-                font-size: 11.5px;
-                color: $textMuted;
-                white-space: nowrap;
-                flex-shrink: 0;
-              }
-              .snippet {
-                font-size: 13px;
-                color: $textSecondary;
-                margin-top: 2px;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-              }
-              details.msg-row[open] .snippet { display: none; }
-              details.msg-row[open] > summary.msg-summary { padding-bottom: 0; }
-              .msg-content {
-                padding-bottom: 10px;
-              }
-              .meta-wrap {
-                margin: -14px 16px 10px 61px;
-                padding: 0;
-                position: relative;
-              }
-              details.meta-fold > summary {
-                list-style: none;
-                font-size: 12px;
-                color: $textMuted;
-                cursor: pointer;
-                display: inline-block;
-                max-width: 100%;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-                padding: 1px 0;
-              }
-              details.meta-fold > summary::-webkit-details-marker { display: none; }
-              .meta-caret {
-                color: $accent;
-                margin-left: 3px;
-              }
-              .meta-table {
-                margin-top: 6px;
-                padding: 8px 10px;
-                border-radius: 8px;
-                background: $subtleBg;
-                font-size: 12px;
-                line-height: 1.5;
-                color: $textSecondary;
-                word-break: break-word;
-              }
-              .att-strip {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 6px;
-                padding: 2px 16px 8px 16px;
-              }
-              .att-chip {
-                display: inline-block;
-                text-decoration: none;
-                font-size: 12px;
-                font-weight: 500;
-                color: $textPrimary;
-                background: $subtleBg;
-                border: 1px solid $divider;
-                border-radius: 8px;
-                padding: 5px 10px;
-                max-width: 100%;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-              }
-              .html-surface {
-                background: $htmlSurfaceBg;
-                color: $htmlSurfaceFg;
-                $htmlBandStyle
-                font-size: 14px;
-                line-height: 1.55;
-                max-width: 100%;
-                overflow-x: auto;
-                word-wrap: break-word;
-                overflow-wrap: break-word;
-              }
-              .html-surface img { max-width: 100% !important; height: auto !important; }
-              .html-surface table { max-width: 100% !important; }
-              .html-surface pre, .html-surface code { white-space: pre-wrap !important; word-break: break-word !important; }
-              .html-surface a { color: $accent; word-break: break-word; }
-              .html-surface.dark-body hr { border: none; border-top: 1px solid #2C3340; }
-              .html-surface.dark-body table,
-              .html-surface.dark-body td,
-              .html-surface.dark-body th { border-color: #2C3340 !important; }
-              .plain-surface {
-                padding: 4px 16px 10px 16px;
-                color: $textPrimary;
-                font-size: 14px;
-                line-height: 1.6;
-                white-space: pre-wrap;
-                word-wrap: break-word;
-                overflow-wrap: break-word;
-              }
-              .plain-surface a { color: $accent; word-break: break-word; }
-              .loading-note {
-                font-size: 12px;
-                color: $textMuted;
-                margin-top: 6px;
-                font-style: italic;
-              }
-              details.quote-fold {
-                margin-top: 10px;
-              }
-              details.quote-fold > summary.dots-btn {
-                list-style: none;
-                display: inline-block;
-                font-size: 12px;
-                font-weight: 700;
-                letter-spacing: 1.5px;
-                line-height: 1;
-                color: $textSecondary;
-                background: $chipBg;
-                border-radius: 10px;
-                padding: 5px 11px;
-                cursor: pointer;
-              }
-              details.quote-fold > summary.dots-btn::-webkit-details-marker { display: none; }
-              .quote-body {
-                margin-top: 8px;
-                padding-left: 10px;
-                border-left: 2px solid $divider;
-                opacity: 0.85;
-              }
-              .msg-foot {
-                display: flex;
-                justify-content: flex-end;
-                padding: 2px 16px 2px 16px;
-              }
-              .foot-link {
-                font-size: 11.5px;
-                color: $textMuted;
-                text-decoration: none;
-              }
-              /* Long-thread middle collapsed stack (Outlook / Gmail style) */
-              details.mid-stack {
-                border-bottom: 1px solid $divider;
-                background: $stackBg;
-              }
-              summary.mid-stack-bar {
-                list-style: none;
-                position: relative;
-                display: flex;
-                align-items: center;
-                gap: 11px;
-                padding: 10px 16px;
-                cursor: pointer;
-                -webkit-tap-highlight-color: transparent;
-                border-top: 1px solid $divider;
-                margin-top: -1px;
-                box-shadow: inset 0 3px 0 $surfaceBg, inset 0 4px 0 $divider;
-              }
-              summary.mid-stack-bar::-webkit-details-marker { display: none; }
-              .stack-count {
-                width: 34px;
-                height: 26px;
-                min-width: 34px;
-                border-radius: 13px;
-                border: 1px solid $divider;
-                background: $surfaceBg;
-                color: $accent;
-                font-size: 12px;
-                font-weight: 700;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-              }
-              .stack-text {
-                flex: 1;
-                min-width: 0;
-              }
-              .stack-title {
-                font-size: 13px;
-                font-weight: 600;
-                color: $textPrimary;
-              }
-              .stack-sub {
-                font-size: 12px;
-                color: $textMuted;
-                margin-top: 1px;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-              }
-              .stack-cue {
-                font-size: 11.5px;
-                color: $accent;
-                flex-shrink: 0;
-              }
-              details.mid-stack[open] > summary.mid-stack-bar {
-                box-shadow: none;
-                padding: 8px 16px;
-                border-bottom: 1px solid $divider;
-              }
-              details.mid-stack[open] .stack-closed-label { display: none; }
-              details.mid-stack:not([open]) .stack-open-label { display: none; }
-              details.mid-stack[open] .stack-sub { display: none; }
-              .stack-items details.msg-row:last-child {
-                border-bottom: none;
-              }
-            </style>
+            <style>${MailReaderStyle.css(dark, adaptDarkBody)}</style>
             </head>
             <body>
             <div class="conv-stream">
@@ -683,11 +328,11 @@ internal object MailConversationRenderer {
         // Subject header (shown once, clean flat Outlook style)
         sb.append("<div class=\"thread-head\">")
         sb.append("<h1 class=\"thread-subject\">")
-        if (highImp) sb.append("❗ ")
-        if (flagged) sb.append("★ ")
-        sb.append(escapeHtml(subject))
+        sb.append(escapeHtml(subject.ifBlank { "（无主题）" }))
         sb.append("</h1>")
-        sb.append("<div class=\"thread-meta\">")
+        sb.append("""<div class="thread-meta">""")
+        if (highImp) sb.append("""<span class="pill pill-important">重要</span>""")
+        if (flagged) sb.append("""<span class="pill pill-important">已标记</span>""")
         if (isMulti) {
             sb.append("<span class=\"pill\">共 ${msgs.size} 封</span>")
         }
@@ -704,7 +349,7 @@ internal object MailConversationRenderer {
         for (seg in segments) {
             when (seg) {
                 is ThreadRenderSegment.Single -> {
-                    appendMessageRow(sb, input, seg.index, seg.expanded, isMulti, adaptDarkBody, avatarPalette)
+                    appendMessageRow(sb, input, seg.index, seg.expanded, isMulti, adaptDarkBody)
                 }
                 is ThreadRenderSegment.CollapsedStack -> {
                     val stackMsgs = seg.indices.map { msgs[it] }
@@ -734,12 +379,12 @@ internal object MailConversationRenderer {
                         sb.append("<div class=\"stack-sub\">").append(escapeHtml(subLine)).append("</div>")
                     }
                     sb.append("</div>")
-                    sb.append("<span class=\"stack-cue stack-closed-label\">展开 ▾</span>")
-                    sb.append("<span class=\"stack-cue stack-open-label\">收起 ▴</span>")
+                    sb.append("<span class=\"stack-cue stack-closed-label\">展开</span>")
+                    sb.append("<span class=\"stack-cue stack-open-label\">收起</span>")
                     sb.append("</summary>")
                     sb.append("<div class=\"stack-items\">")
                     for (idx in seg.indices) {
-                        appendMessageRow(sb, input, idx, expanded = false, isMulti = isMulti, adaptDarkBody = adaptDarkBody, avatarPalette = avatarPalette)
+                        appendMessageRow(sb, input, idx, expanded = false, isMulti = isMulti, adaptDarkBody = adaptDarkBody)
                     }
                     sb.append("</div></details>")
                 }
@@ -757,15 +402,14 @@ internal object MailConversationRenderer {
         expanded: Boolean,
         isMulti: Boolean,
         adaptDarkBody: Boolean,
-        avatarPalette: List<Pair<String, String>>,
     ) {
         val msg = input.messages[idx]
         val isTarget = msg.id == input.targetMessageId
-        val (avBg, avFg) = avatarPalette[abs(msg.fromName.hashCode()) % avatarPalette.size]
-        val initial = escapeHtml(msg.fromName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?")
+        val (avBg, avFg) = MailPresentation.avatarColors(msg.fromName, input.isNightTheme)
+        val initial = escapeHtml(MailPresentation.initials(msg.fromName))
         val shortTime = formatShortTime(msg.receivedMillis, input.today, input.zone)
         val fullTime = formatFullTime(msg.receivedMillis, input.zone)
-        val attIcon = if (msg.hasAttachments) " 📎" else ""
+        val attIcon = if (msg.hasAttachments) """<span class="mini-tag has-files">附件</span>""" else ""
         val isSent = isSentMessage(msg, input.sentFolderId)
         val folderTag = shortFolderTag(msg, input.sentFolderId)
 
@@ -780,7 +424,7 @@ internal object MailConversationRenderer {
         sb.append("<div class=\"sum-main\">")
         sb.append("<div class=\"sum-top\">")
         sb.append("<div class=\"sender-wrap\">")
-        sb.append("<span class=\"sender\">").append(escapeHtml(msg.fromName)).append(attIcon).append("</span>")
+        sb.append("<span class=\"sender\">").append(escapeHtml(msg.fromName.ifBlank { "未知发件人" })).append("</span>").append(attIcon)
         if (isSent) {
             sb.append("<span class=\"mini-tag mini-tag-sent\">已发送</span>")
         } else if (isMulti && folderTag.isNotEmpty() && folderTag != shortFolderTag(input.messages.last(), input.sentFolderId)) {
@@ -800,7 +444,7 @@ internal object MailConversationRenderer {
         val toSummary = briefToLine(msg).ifBlank { fullTime }
         sb.append("<div class=\"meta-wrap\"><details class=\"meta-fold\"><summary>")
             .append(escapeHtml(toSummary))
-            .append("<span class=\"meta-caret\">▾</span></summary><div class=\"meta-table\">")
+            .append("<span class=\"meta-caret\"></span></summary><div class=\"meta-table\">")
         sb.append("<div><b>时间:</b> ").append(escapeHtml(fullTime)).append("</div>")
         if (msg.folderPath.isNotBlank()) {
             sb.append("<div><b>文件夹:</b> ").append(escapeHtml(msg.folderPath)).append("</div>")
@@ -819,10 +463,13 @@ internal object MailConversationRenderer {
         if (visibleAtts.isNotEmpty()) {
             sb.append("<div class=\"att-strip\">")
             for ((attIdx, att) in visibleAtts.withIndex()) {
-                val label = "📎 ${att.name} (${MailPolicy.formatFileSize(att.size)})"
-                sb.append("<a class=\"att-chip\" href=\"outlook-att://$idx/$attIdx\">")
-                    .append(escapeHtml(label))
-                    .append("</a>")
+                val extension = att.name.substringAfterLast('.', "").uppercase(Locale.ROOT)
+                    .takeIf { it.length in 1..4 && it.all(Char::isLetterOrDigit) } ?: "文件"
+                sb.append("""<a class="att-chip" href="outlook-att://$idx/$attIdx">""")
+                    .append("""<span class="file-type">$extension</span><span class="file-body">""")
+                    .append("""<span class="file-name">""").append(escapeHtml(att.name)).append("</span>")
+                    .append("""<span class="file-size">${MailPolicy.formatFileSize(att.size)}</span></span>""")
+                    .append("""<svg class="download" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a>""")
             }
             sb.append("</div>")
         }

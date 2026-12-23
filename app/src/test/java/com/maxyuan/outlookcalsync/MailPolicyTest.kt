@@ -41,6 +41,23 @@ class MailPolicyTest {
         body = body,
     )
 
+    @Test fun inboxModesRespectSearchFolderAndLocalReadState() {
+        val oldest = MailPolicy.toCached(fetched("a", subject = "Notes"), true)
+        val latest = oldest.copy(id = "b", receivedMillis = 2000L, subject = "Reply")
+        val other = oldest.copy(id = "c", folderId = "f2", receivedMillis = 3000L)
+        val pool = listOf(oldest, latest, other)
+        val state = MailPolicy.markRead(MailReadState.EMPTY, listOf("a"))
+
+        val thread = MailPresentation.rows(pool, state, "f1", true, "NOTES", true).single()
+        assertEquals(listOf("a", "b"), thread.messages.map { it.id })
+        assertEquals(1, thread.unreadCount)
+        assertEquals("b", thread.latest.id)
+        assertTrue(MailPresentation.rows(pool, state, "f1", true, "NOTES", false).isEmpty())
+        val singles = MailPresentation.rows(pool, state, null, false, "", false)
+        assertEquals(listOf("c", "b", "a"), singles.map { it.messages.single().id })
+        assertEquals(listOf(false, false, true), singles.map { it.isRead })
+    }
+
     @Test fun firstSyncSeedsFolderSilentlyWithoutSpuriousNotifications() {
         val outcome = MailPolicy.mergeSyncResult(
             previousSnapshot = MailSnapshot.EMPTY,

@@ -1,274 +1,290 @@
 package com.maxyuan.outlookcalsync
 
-import android.app.Activity
 import android.app.AlertDialog
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.text.Editable
-import android.text.TextUtils
-import android.text.TextWatcher
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.LinearLayout.LayoutParams
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
-import android.widget.Toast
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
 import kotlinx.coroutines.runBlocking
-import java.util.Locale
 import kotlin.concurrent.thread
 
-/** 勾选要同步的 Outlook 邮件文件夹（支持子文件夹层级与搜索），选择立即保存。 */
-class MailFolderPickerActivity : Activity() {
+/** Selections persist immediately. Ordering remains available even when Outlook is offline. */
+class MailFolderPickerActivity : MailScreen() {
     private lateinit var store: SecureStore
-    private lateinit var palette: UiPalette
-    private lateinit var statusView: TextView
-    private lateinit var retryBtn: TextView
-    private lateinit var searchInput: EditText
-    private lateinit var listContainer: LinearLayout
-    private lateinit var limitStrip: LinearLayout
-    private lateinit var notifyChip: TextView
-
-    private var allFolders: List<MailFolder> = emptyList()
+    private lateinit var tabs: LinearLayout
+    private lateinit var search: LinearLayout
+    private lateinit var list: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var done: TextView
+    private lateinit var refresh: View
+    private var allFolders = emptyList<MailFolder>()
     private val selectedFolders = ArrayList<CachedMailFolder>()
-    private var loadingFolders: Boolean = false
-    private var query: String = ""
+    private var sorting = false
+    private var query = ""
+    private var loadingFolders = false
+    private var failure: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SecureStore(this)
-        palette = UiPalette.from(this)
         selectedFolders.addAll(store.selectedMailFolders)
+        sorting = savedInstanceState?.getBoolean("sorting") == true
+        query = savedInstanceState?.getString("query").orEmpty()
         buildUi()
-        renderFolderList()
         loadFolders()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("sorting", sorting)
+        outState.putString("query", query)
+    }
+
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(palette.bg)
+        val root = column()
+        val toolbar = row().apply {
+            pad(6, 6)
+            addView(action(R.drawable.mail_back, "返回") { finish() })
+            addView(label("邮件文件夹", 21f, ink, true), fillWidth())
+            refresh = action(R.drawable.mail_refresh, "刷新文件夹") { loadFolders() }
+            addView(refresh)
+            addView(action(R.drawable.mail_settings, "同步设置") { showSettings() })
         }
-
-        // Top bar
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(12), dp(14), dp(8))
+        root.addView(toolbar)
+        tabs = row()
+        root.addView(tabs)
+        root.addView(line())
+        search = searchField("搜索名称或文件夹路径", query) {
+            query = it
+            renderRows()
+            scroll.scrollTo(0, 0)
         }
-        val backBtn = TextView(this).apply {
-            text = "‹"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
-            setTextColor(palette.textPrimary)
-            setPadding(dp(8), dp(2), dp(12), dp(2))
-            setOnClickListener { finish() }
+        (search.layoutParams as LayoutParams).apply { topMargin = dp(14); bottomMargin = dp(8) }
+        root.addView(search)
+        list = column().apply { setPadding(0, 0, 0, dp(16)) }
+        scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(list)
         }
-        val title = TextView(this).apply {
-            text = "选择邮件文件夹"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(palette.textPrimary)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val reloadBtn = pillButton("刷新目录", palette.chipBg, palette.textPrimary) { loadFolders() }
-        header.addView(backBtn)
-        header.addView(title)
-        header.addView(reloadBtn)
-        root.addView(header)
-
-        val subtitle = TextView(this).apply {
-            text = "仅同步已勾选的文件夹，只读（Mail.Read），已读状态仅保存在本机。"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTextColor(palette.textSecondary)
-            setPadding(dp(16), 0, dp(16), dp(8))
-        }
-        root.addView(subtitle)
-
-        // Settings strip: max messages per folder + notification toggle
-        val settingsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(2), dp(16), dp(8))
-        }
-        settingsRow.addView(TextView(this).apply {
-            text = "每目录上限:"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(palette.textMuted)
-            setPadding(0, 0, dp(6), 0)
-        })
-        limitStrip = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        notifyChip = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            setOnClickListener {
-                store.mailNotifyEnabled = !store.mailNotifyEnabled
-                renderSettingsStrip()
-            }
-        }
-        settingsRow.addView(limitStrip)
-        settingsRow.addView(notifyChip)
-        root.addView(settingsRow)
-        renderSettingsStrip()
-
-        // Search input
-        val searchWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(2), dp(16), dp(8))
-        }
-        val searchBox = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundedRect(palette.cardBg, dp(12).toFloat(), palette.divider, dp(1))
-            setPadding(dp(12), dp(4), dp(8), dp(4))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        searchInput = EditText(this).apply {
-            hint = "搜索文件夹名或路径…"
-            setHintTextColor(palette.textMuted)
-            setTextColor(palette.textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            background = null
-            setSingleLine()
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    query = s?.toString().orEmpty()
-                    renderFolderList()
-                }
+        root.addView(scroll, fillHeight())
+        val footer = column().apply {
+            addView(line())
+            addView(label("选择自动保存，已读标记仅保留在本机", 12f, secondary).apply {
+                gravity = Gravity.CENTER
+                pad(0, 9)
             })
-        }
-        val clearBtn = TextView(this).apply {
-            text = "✕"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(palette.textMuted)
-            setPadding(dp(8), dp(4), dp(6), dp(4))
-            setOnClickListener { searchInput.setText("") }
-        }
-        searchBox.addView(searchInput)
-        searchBox.addView(clearBtn)
-        searchWrap.addView(searchBox)
-        root.addView(searchWrap)
-
-        // Status row
-        val statusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(2), dp(16), dp(6))
-        }
-        statusView = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTextColor(palette.textSecondary)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        retryBtn = pillButton("重试", palette.todayBlue, Color.WHITE) { loadFolders() }.apply {
-            visibility = View.GONE
-        }
-        statusRow.addView(statusView)
-        statusRow.addView(retryBtn)
-        root.addView(statusRow)
-
-        // Scrollable list
-        listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(4), dp(14), dp(16))
-        }
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            addView(listContainer)
-        }
-        root.addView(scroll)
-
-        // Bottom actions
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(palette.cardBg)
-            setPadding(dp(14), dp(10), dp(14), dp(12))
-        }
-        val clearCacheBtn = pillButton("清空缓存", palette.chipBg, palette.textSecondary) {
-            confirmClearCache()
-        }
-        val syncNowBtn = TextView(this).apply {
-            text = "完成并立即同步邮件"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = roundedRect(palette.todayBlue, dp(12).toFloat())
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = dp(10)
-            }
-            setOnClickListener {
+            done = primaryButton("") {
                 saveSelection()
-                if (selectedFolders.isEmpty()) {
-                    toast("未勾选任何文件夹")
-                } else {
+                if (selectedFolders.isNotEmpty()) {
                     SyncWorker.syncMailNow(this@MailFolderPickerActivity)
-                    toast("已保存，正在同步所选文件夹…")
+                    toast("正在同步所选文件夹…")
                 }
                 finish()
             }
+            addView(done, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                setMargins(dp(18), 0, dp(18), dp(12))
+            })
         }
-        bottomBar.addView(clearCacheBtn)
-        bottomBar.addView(syncNowBtn)
-        root.addView(bottomBar)
-
-        setContentView(root)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            WindowInsetsCompat.CONSUMED
-        }
+        root.addView(footer)
+        showScreen(root, listOf(toolbar, footer))
     }
 
-    private fun renderSettingsStrip() {
-        limitStrip.removeAllViews()
-        val cur = store.mailMaxPerFolder
-        for (opt in MailPolicy.MAX_PER_FOLDER_OPTIONS) {
-            val active = opt == cur
-            val chip = TextView(this).apply {
-                text = "$opt"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(if (active) Color.WHITE else palette.textSecondary)
-                background = roundedRect(if (active) palette.todayBlue else palette.chipBg, dp(10).toFloat())
-                setPadding(dp(9), dp(4), dp(9), dp(4))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { rightMargin = dp(5) }
-                setOnClickListener {
-                    store.mailMaxPerFolder = opt
-                    renderSettingsStrip()
-                }
-            }
-            limitStrip.addView(chip)
+    private fun switchTab(order: Boolean) {
+        if (sorting == order) return
+        hideKeyboard()
+        sorting = order
+        renderFolderList()
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun renderFolderList() {
+        refresh.isEnabled = !loadingFolders
+        refresh.alpha = if (loadingFolders) 0.4f else 1f
+        search.isVisible = !sorting
+        tabs.removeAllViews()
+        tabs.addView(tab("全部文件夹", 0, !sorting) { switchTab(false) }, fillWidth())
+        tabs.addView(tab("调整顺序", selectedFolders.size, sorting) { switchTab(true) }, fillWidth())
+        done.text = if (selectedFolders.isEmpty()) "完成" else "同步 ${selectedFolders.size} 个文件夹"
+        renderRows()
+    }
+
+    private fun renderRows() {
+        list.removeAllViews()
+        if (sorting) {
+            val hint = if (selectedFolders.isEmpty()) "请先在「全部文件夹」中勾选要同步的文件夹。"
+                else "此顺序用于邮件页顶部的文件夹标签。"
+            list.addView(note(hint))
+            selectedFolders.forEachIndexed { i, folder -> addOrderRow(folder, i) }
+            return
         }
-        val on = store.mailNotifyEnabled
-        notifyChip.text = if (on) "通知: 开" else "通知: 关"
-        notifyChip.setTextColor(if (on) Color.WHITE else palette.textSecondary)
-        notifyChip.background = roundedRect(if (on) palette.todayBlue else palette.chipBg, dp(10).toFloat())
+
+        when {
+            loadingFolders -> list.addView(note("正在获取 Outlook 文件夹…"))
+            failure != null -> {
+                list.addView(note("无法更新文件夹：$failure", danger))
+                list.addView(primaryButton("重试", ::loadFolders), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    marginStart = dp(18)
+                })
+            }
+            allFolders.isEmpty() -> list.addView(note("没有可访问的文件夹。"))
+        }
+        if (allFolders.isEmpty()) return
+        val q = query.trim()
+        val visible = if (q.isBlank()) allFolders else allFolders.filter {
+            it.displayName.contains(q, ignoreCase = true) || it.fullPath.contains(q, ignoreCase = true)
+        }
+        if (visible.isEmpty()) {
+            list.addView(note("找不到匹配的文件夹，请尝试其他名称或路径。"))
+            return
+        }
+        val selectedIds = selectedFolders.mapTo(HashSet()) { it.id }
+        for (folder in visible) addFolderRow(folder, folder.id in selectedIds, q.isEmpty())
+    }
+
+    private fun note(message: String, color: Int = secondary) = label(message, 14f, color).apply {
+        maxLines = Int.MAX_VALUE
+        pad(18, 14)
+    }
+
+    private fun addFolderRow(folder: MailFolder, selected: Boolean, indent: Boolean) {
+        val offset = if (indent) folder.depth.coerceIn(0, 4) * 12 else 0
+        val cell = row().apply {
+            setPadding(dp(18 + offset), dp(12), dp(12), dp(12))
+            minimumHeight = dp(68)
+            background = ripple()
+            isFocusable = true
+        }
+        cell.addView(symbol(R.drawable.mail_folder, if (selected) accent else secondary, 40).apply {
+            background = shape(if (selected) selectedBg else wash, 12)
+            pad(9, 9)
+        })
+        val info = column().apply {
+            pad(12, 0)
+            addView(label(folder.displayName, 16f, ink, selected).apply { maxLines = 2 })
+            val path = if (folder.depth == 0) "" else folder.fullPath.substringBeforeLast(" / ", "")
+            val subtitle = buildList {
+                if (path.isNotEmpty()) add(path)
+                if (folder.unreadItemCount > 0) add("${folder.unreadItemCount} 未读")
+                add("${folder.totalItemCount} 封")
+            }
+            addView(label(subtitle.joinToString("  ·  "), 13f, muted).apply {
+                maxLines = 2
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+        cell.addView(info, fillWidth())
+        val box = CheckBox(this).apply {
+            isChecked = selected
+            isFocusable = false
+            isClickable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        cell.addView(box)
+        cell.contentDescription = "${folder.fullPath}，${folder.unreadItemCount} 封未读，共 ${folder.totalItemCount} 封，" +
+            if (selected) "已选择" else "未选择"
+        cell.setOnClickListener {
+            if (selected) selectedFolders.removeAll { it.id == folder.id }
+            else selectedFolders.add(CachedMailFolder(folder.id, folder.displayName, folder.fullPath))
+            saveSelection()
+            renderFolderList()
+        }
+        list.addView(cell)
+        list.addView(line(), LayoutParams(MATCH_PARENT, dp(1)).apply { marginStart = dp(70 + offset) })
+    }
+
+    private fun addOrderRow(folder: CachedMailFolder, index: Int) {
+        val cell = row().apply {
+            minimumHeight = dp(72)
+            setPadding(dp(16), dp(6), dp(6), dp(6))
+        }
+        cell.addView(label("${index + 1}", 14f, accent, true).apply {
+            gravity = Gravity.CENTER
+            background = shape(selectedBg, 12)
+        }, dp(36), dp(36))
+        cell.addView(column().apply {
+            setPadding(dp(12), 0, 0, 0)
+            addView(label(folder.displayName, 15f, ink, true).apply { maxLines = 2 })
+            if (folder.fullPath != folder.displayName) addView(label(folder.fullPath, 12f, muted))
+        }, fillWidth())
+        fun move(icon: Int, title: String, target: Int) {
+            val enabled = target in selectedFolders.indices && target != index
+            cell.addView(action(icon, "$title ${folder.displayName}") {
+                applyReorder(MailPolicy.reorderFolders(selectedFolders, folder.id, target))
+                if (target == 0) scroll.smoothScrollTo(0, 0)
+            }.apply {
+                isEnabled = enabled
+                alpha = if (enabled) 1f else .25f
+            })
+        }
+        move(R.drawable.mail_top, "置顶", 0)
+        move(R.drawable.mail_up, "上移", index - 1)
+        move(R.drawable.mail_down, "下移", index + 1)
+        list.addView(cell)
+        list.addView(line(), LayoutParams(MATCH_PARENT, dp(1)).apply { marginStart = dp(64) })
+    }
+
+    private fun showSettings() {
+        val content = column().apply { pad(22, 14) }
+        content.addView(label("每个文件夹的缓存上限", 15f, ink, true))
+        val limits = row().apply { pad(0, 8) }
+        fun showLimits() {
+            limits.removeAllViews()
+            for (count in MailPolicy.MAX_PER_FOLDER_OPTIONS) {
+                val selected = store.mailMaxPerFolder == count
+                val option = label("$count 封", 14f, if (selected) accent else secondary, selected).apply {
+                    minimumHeight = dp(48)
+                    gravity = Gravity.CENTER
+                    background = ripple(if (selected) selectedBg else wash, 12)
+                    isFocusable = true
+                    isSelected = selected
+                    setOnClickListener {
+                        store.mailMaxPerFolder = count
+                        showLimits()
+                    }
+                }
+                limits.addView(option, fillWidth().apply { marginEnd = dp(4) })
+            }
+        }
+        showLimits()
+        content.addView(limits)
+        content.addView(Switch(this).apply {
+            text = "新邮件提醒"
+            textSize = 15f
+            setTextColor(ink)
+            minimumHeight = dp(58)
+            isChecked = store.mailNotifyEnabled
+            setOnCheckedChangeListener { _, checked -> store.mailNotifyEnabled = checked }
+        })
+        content.addView(line())
+        val clear = label("清空本地邮件缓存", 15f, danger).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(54)
+            background = ripple()
+            isFocusable = true
+        }
+        content.addView(clear)
+        val dialog = AlertDialog.Builder(this).setTitle("同步设置")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setPositiveButton("完成", null).show()
+        clear.setOnClickListener {
+            dialog.dismiss()
+            confirmClearCache()
+        }
     }
 
     private fun loadFolders() {
+        if (loadingFolders) return
         loadingFolders = true
-        statusView.text = "正在拉取 Outlook 邮件文件夹列表…"
-        retryBtn.visibility = View.GONE
+        failure = null
+        renderFolderList()
         val app = applicationContext
         thread(name = "load-mail-folders") {
             val result = runCatching {
@@ -308,212 +324,11 @@ class MailFolderPickerActivity : Activity() {
                     renderFolderList()
                 }
                 result.onFailure { err ->
-                    statusView.text = "加载目录树失败: ${err.message}（上方仍可调整已选目录顺序）"
-                    retryBtn.visibility = View.VISIBLE
+                    failure = err.message ?: "请检查网络后重试"
                     renderFolderList()
                 }
             }
         }
-    }
-
-    private fun renderFolderList() {
-        listContainer.removeAllViews()
-        val q = query.trim().lowercase(Locale.ROOT)
-        val selectedIdSet = selectedFolders.mapTo(HashSet()) { it.id }
-
-        // 1. 已选目录顺序区块（无需等网络即可直接调整）
-        if (selectedFolders.isNotEmpty() && q.isEmpty()) {
-            listContainer.addView(sectionHeading("已选目录顺序（共 ${selectedFolders.size} 个 · 顶部栏从左到右显示）"))
-            for ((idx, folder) in selectedFolders.withIndex()) {
-                listContainer.addView(buildOrderRow(folder, idx, selectedFolders.size))
-            }
-        }
-
-        // 2. Outlook 全量目录树
-        if (allFolders.isEmpty()) {
-            if (!loadingFolders && retryBtn.visibility != View.VISIBLE) {
-                statusView.text = "未发现可访问的邮件文件夹"
-            }
-            return
-        }
-        retryBtn.visibility = View.GONE
-        val visible = if (q.isEmpty()) allFolders else allFolders.filter {
-            it.displayName.lowercase(Locale.ROOT).contains(q) ||
-                it.fullPath.lowercase(Locale.ROOT).contains(q)
-        }
-        statusView.text = "已勾选 ${selectedFolders.size} 个（共 ${allFolders.size} 个文件夹）"
-
-        if (selectedFolders.isNotEmpty() && q.isEmpty()) {
-            listContainer.addView(sectionHeading("全部 Outlook 文件夹", topPaddingDp = 10))
-        }
-
-        for (folder in visible) {
-            val checked = folder.id in selectedIdSet
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = roundedRect(
-                    if (checked) palette.eventPalettes[0].fill else palette.cardBg,
-                    dp(12).toFloat(),
-                    if (checked) palette.todayBlue else palette.divider,
-                    dp(1),
-                )
-                val indent = if (q.isEmpty()) dp(folder.depth.coerceAtMost(4) * 16) else 0
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply {
-                    leftMargin = indent
-                    bottomMargin = dp(6)
-                }
-            }
-
-            val cb = CheckBox(this).apply {
-                isChecked = checked
-                isClickable = false
-                isFocusable = false
-            }
-            val textCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(6), 0, dp(8), 0)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val nameTv = TextView(this).apply {
-                val prefix = if (folder.depth > 0 && q.isEmpty()) "└ " else ""
-                text = "$prefix${folder.displayName}"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                setTypeface(null, if (checked || folder.depth == 0) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(palette.textPrimary)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            textCol.addView(nameTv)
-            if (folder.depth > 0) {
-                textCol.addView(TextView(this).apply {
-                    text = folder.fullPath
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    setTextColor(palette.textMuted)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-            }
-
-            val countsTv = TextView(this).apply {
-                text = if (folder.unreadItemCount > 0) {
-                    "${folder.unreadItemCount} 未读 / ${folder.totalItemCount}"
-                } else {
-                    "${folder.totalItemCount} 封"
-                }
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                setTextColor(if (folder.unreadItemCount > 0) palette.todayBlue else palette.textMuted)
-            }
-
-            row.addView(cb)
-            row.addView(textCol)
-            row.addView(countsTv)
-            row.setOnClickListener {
-                val existingIdx = selectedFolders.indexOfFirst { it.id == folder.id }
-                if (existingIdx >= 0) {
-                    selectedFolders.removeAt(existingIdx)
-                } else {
-                    selectedFolders.add(CachedMailFolder(folder.id, folder.displayName, folder.fullPath))
-                }
-                saveSelection()
-                renderFolderList()
-            }
-            listContainer.addView(row)
-        }
-    }
-
-    private fun sectionHeading(text: String, topPaddingDp: Int = 2): TextView = TextView(this).apply {
-        this.text = text
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        setTypeface(null, Typeface.BOLD)
-        setTextColor(palette.textSecondary)
-        setPadding(dp(2), dp(topPaddingDp), dp(2), dp(6))
-    }
-
-    private fun buildOrderRow(folder: CachedMailFolder, idx: Int, total: Int): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundedRect(palette.cardBg, dp(11).toFloat(), palette.divider, dp(1))
-            setPadding(dp(10), dp(8), dp(8), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(6) }
-        }
-
-        val numBadge = TextView(this).apply {
-            text = "${idx + 1}"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = roundedRect(palette.todayBlue, dp(11).toFloat())
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(9) }
-        }
-
-        val shortLabel = MailPolicy.shortFolderLabel(folder, selectedFolders)
-        val textCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, dp(6), 0)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        textCol.addView(TextView(this).apply {
-            text = shortLabel
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(palette.textPrimary)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        })
-        if (folder.fullPath.isNotBlank() && folder.fullPath != shortLabel) {
-            textCol.addView(TextView(this).apply {
-                text = folder.fullPath
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setTextColor(palette.textMuted)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-        }
-
-        val topBtn = orderActionBtn("顶", enabled = idx > 0) {
-            applyReorder(MailPolicy.reorderFolders(selectedFolders, folder.id, 0))
-        }
-        val upBtn = orderActionBtn("↑", enabled = idx > 0) {
-            applyReorder(MailPolicy.moveFolderBy(selectedFolders, folder.id, -1))
-        }
-        val downBtn = orderActionBtn("↓", enabled = idx < total - 1, rightMarginDp = 0) {
-            applyReorder(MailPolicy.moveFolderBy(selectedFolders, folder.id, +1))
-        }
-
-        row.addView(numBadge)
-        row.addView(textCol)
-        row.addView(topBtn)
-        row.addView(upBtn)
-        row.addView(downBtn)
-        return row
-    }
-
-    private fun orderActionBtn(
-        label: String,
-        enabled: Boolean,
-        rightMarginDp: Int = 5,
-        onClick: () -> Unit,
-    ): TextView = TextView(this).apply {
-        text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        setTypeface(null, Typeface.BOLD)
-        gravity = Gravity.CENTER
-        setTextColor(if (enabled) palette.textPrimary else palette.textMuted)
-        alpha = if (enabled) 1f else 0.35f
-        background = roundedRect(palette.chipBg, dp(8).toFloat())
-        layoutParams = LinearLayout.LayoutParams(dp(34), dp(30)).apply {
-            rightMargin = dp(rightMarginDp)
-        }
-        isEnabled = enabled
-        if (enabled) setOnClickListener { onClick() }
     }
 
     private fun applyReorder(next: List<CachedMailFolder>) {
@@ -544,32 +359,4 @@ class MailFolderPickerActivity : Activity() {
             }
             .show()
     }
-
-    private fun pillButton(label: String, bgColor: Int, textColor: Int, onClick: () -> Unit): TextView =
-        TextView(this).apply {
-            text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(textColor)
-            setPadding(dp(11), dp(6), dp(11), dp(6))
-            background = roundedRect(bgColor, dp(14).toFloat())
-            setOnClickListener { onClick() }
-        }
-
-    private fun roundedRect(
-        fillColor: Int,
-        radiusPx: Float,
-        strokeColor: Int = Color.TRANSPARENT,
-        strokeWidthPx: Int = 0,
-    ): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = radiusPx
-        setColor(fillColor)
-        if (strokeWidthPx > 0 && strokeColor != Color.TRANSPARENT) {
-            setStroke(strokeWidthPx, strokeColor)
-        }
-    }
-
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 }

@@ -1,0 +1,11 @@
+<resources>
+    <string name="mail_sync_issue">同步未完成，点此查看详情  ·  %1$s</string>
+    <item name="mail_query" type="id" />
+    <style name="MailTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:colorAccent">#175AD4</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
