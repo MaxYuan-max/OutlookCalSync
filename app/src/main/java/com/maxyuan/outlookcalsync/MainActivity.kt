@@ -49,6 +49,8 @@ class MainActivity : Activity() {
     private lateinit var exactAlarmButton: Button
     private lateinit var overlayPermissionButton: Button
     private lateinit var peopleWatchButton: Button
+    private lateinit var outlookMailButton: Button
+    private lateinit var mailNotifyCheck: CheckBox
     private lateinit var windows: EditText
 
     private val reminderModes = listOf(
@@ -68,6 +70,7 @@ class MainActivity : Activity() {
         if (key in setOf(
                 "last", "auto", "interval", "calSelected", "calKnown",
                 "lastSyncAttemptMillis", "nextSyncAlarmMillis", "secondaryCacheUpdatedAt",
+                "mailCacheUpdatedAt", "mailReadStateUpdatedAt", "lastMailResult", "mailSelectedFolders",
                 "eveningReminder", "eveningReminderMinute", "reminderMode",
                 "upcomingReminders", "pendingSnooze", "armedClockReminders",
             )
@@ -129,7 +132,11 @@ class MainActivity : Activity() {
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = 20
         }
+        outlookMailButton = button("查看 Outlook 邮件") {
+            startActivity(Intent(this, MailActivity::class.java))
+        }
         root.addView(peopleWatchButton)
+        root.addView(outlookMailButton)
         root.addView(label("Tenant ID")); root.addView(tenant)
         root.addView(label("Client ID")); root.addView(client)
         root.addView(label("Refresh token (加密保存在本机)")); root.addView(token)
@@ -225,6 +232,15 @@ class MainActivity : Activity() {
         root.addView(button("选择同步的日历…") {
             openCalendarPicker()
         })
+        root.addView(button("选择同步的邮件文件夹…") {
+            openMailFolderPicker()
+        })
+        mailNotifyCheck = CheckBox(this).apply {
+            text = "新邮件提醒（仅所选文件夹，通知栏可直接标为已读）"
+            isChecked = store.mailNotifyEnabled
+            setOnCheckedChangeListener { _, checked -> store.mailNotifyEnabled = checked }
+        }
+        root.addView(mailNotifyCheck)
         root.addView(button("保存并立即同步") { saveAndSync() })
         root.addView(button("允许后台运行 (忽略电池优化)") { requestBatteryExemption() })
         root.addView(button("开启自启动 (防 ColorOS 杀后台后停摆)") { openAutoStartSettings() })
@@ -285,6 +301,7 @@ class MainActivity : Activity() {
         store.clientId = client.text.toString()
         val t = token.text.toString().trim()
         if (t.isNotEmpty()) { store.refreshToken = t; token.setText("") }
+        GraphClient.clearTokenCache()
         return store.tenantId.isNotEmpty() && store.clientId.isNotEmpty() && store.refreshToken.isNotEmpty()
     }
 
@@ -294,6 +311,14 @@ class MainActivity : Activity() {
             return
         }
         startActivity(Intent(this, CalendarPickerActivity::class.java))
+    }
+
+    private fun openMailFolderPicker() {
+        if (!saveCredentialsFromInputs()) {
+            toast("请先填完整 Tenant ID / Client ID / Refresh token")
+            return
+        }
+        startActivity(Intent(this, MailFolderPickerActivity::class.java))
     }
 
     private fun updateReminderModeControls() {
@@ -443,6 +468,18 @@ class MainActivity : Activity() {
         } else {
             "查看 People Watch 日程（今日 $pwTodayCount 条 / 共缓存 ${pwSnap.events.size} 条）"
         }
+        val mailSnap = MailStore.loadSnapshot(applicationContext)
+        val mailRead = MailStore.loadReadState(applicationContext)
+        val mailUnread = MailPolicy.unreadCount(mailSnap.messages, mailRead)
+        val mailFolderCount = store.selectedMailFolders.size
+        outlookMailButton.text = when {
+            mailFolderCount == 0 && mailSnap.messages.isEmpty() -> "查看 Outlook 邮件（点此选择文件夹）"
+            mailUnread > 0 -> "查看 Outlook 邮件（$mailUnread 封未读 / 共缓存 ${mailSnap.messages.size} 封）"
+            else -> "查看 Outlook 邮件（已全读 / 共缓存 ${mailSnap.messages.size} 封）"
+        }
+        if (mailNotifyCheck.isChecked != store.mailNotifyEnabled) {
+            mailNotifyCheck.isChecked = store.mailNotifyEnabled
+        }
         status.text = buildString {
             appendLine("日历权限: ${if (hasCalendarPermission()) "已授权" else "未授权"}")
             appendLine("电池优化: ${if (pm.isIgnoringBatteryOptimizations(packageName)) "已忽略" else "未忽略(后台可能被杀)"}")
@@ -465,6 +502,13 @@ class MainActivity : Activity() {
             val selectedCount = store.selectedCalendarIds.size
             val knownCount = store.knownCalendarIds.size
             appendLine("同步日历: ${if (knownCount > 0) "已选 $selectedCount / $knownCount 个" else "首次同步时自动选择"}")
+            appendLine(
+                "同步邮件目录: " + if (mailFolderCount > 0) {
+                    "已选 $mailFolderCount 个（缓存 ${mailSnap.messages.size} 封，未读 $mailUnread 封）"
+                } else {
+                    "未启用（点上方「选择同步的邮件文件夹…」开启）"
+                },
+            )
             val reminderText = if (store.eveningReminderEnabled) {
                 "开启, 每晚 ${EveningReminderPolicy.formatTime(EveningReminderPolicy.timeFor(store.eveningReminderMinute))}"
             } else "关闭"
@@ -493,7 +537,10 @@ class MainActivity : Activity() {
                 appendLine("下次闹钟提醒: $nextText")
             }
             appendLine()
-            append("上次同步: ${store.lastResult.ifEmpty { "(尚未运行)" }}")
+            appendLine("上次同步: ${store.lastResult.ifEmpty { "(尚未运行)" }}")
+            if (store.lastMailResult.isNotEmpty()) {
+                append("上次邮件同步: ${store.lastMailResult}")
+            }
         }
     }
 

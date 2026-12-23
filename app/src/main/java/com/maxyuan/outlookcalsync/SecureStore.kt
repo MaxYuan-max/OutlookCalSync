@@ -44,6 +44,49 @@ class SecureStore(context: Context) {
         get() = prefs.getLong("secondaryCacheUpdatedAt", 0L)
         set(v) = prefs.edit().putLong("secondaryCacheUpdatedAt", v).apply()
 
+    var mailCacheUpdatedAt: Long
+        get() = prefs.getLong("mailCacheUpdatedAt", 0L)
+        set(v) = prefs.edit().putLong("mailCacheUpdatedAt", v).apply()
+
+    var mailReadStateUpdatedAt: Long
+        get() = prefs.getLong("mailReadStateUpdatedAt", 0L)
+        set(v) = prefs.edit().putLong("mailReadStateUpdatedAt", v).apply()
+
+    var lastMailResult: String
+        get() = prefs.getString("lastMailResult", "") ?: ""
+        set(v) = prefs.edit().putString("lastMailResult", v).apply()
+
+    internal var selectedMailFolders: List<CachedMailFolder>
+        get() = MailStoreCodec.decodeSelectedFolders(prefs.getString("mailSelectedFolders", "") ?: "")
+        set(v) = prefs.edit().putString("mailSelectedFolders", MailStoreCodec.encodeSelectedFolders(v)).apply()
+
+    val selectedMailFolderIds: Set<String>
+        get() = selectedMailFolders.mapTo(HashSet()) { it.id }
+
+    var mailNotifyEnabled: Boolean
+        get() = prefs.getBoolean("mailNotifyEnabled", true)
+        set(v) = prefs.edit().putBoolean("mailNotifyEnabled", v).apply()
+
+    var mailMaxPerFolder: Int
+        get() = prefs.getInt("mailMaxPerFolder", MailPolicy.DEFAULT_MAX_PER_FOLDER).coerceIn(10, 200)
+        set(v) = prefs.edit().putInt("mailMaxPerFolder", v.coerceIn(10, 200)).apply()
+
+    var mailGroupByConversation: Boolean
+        get() = prefs.getBoolean("mailGroupByConversation", true)
+        set(v) = prefs.edit().putBoolean("mailGroupByConversation", v).apply()
+
+    var mailSentFolderId: String
+        get() = prefs.getString("mailSentFolderId", "") ?: ""
+        set(v) = prefs.edit().putString("mailSentFolderId", v).apply()
+
+    var mailDeletedFolderId: String
+        get() = prefs.getString("mailDeletedFolderId", "") ?: ""
+        set(v) = prefs.edit().putString("mailDeletedFolderId", v).apply()
+
+    var mailDarkHtmlBody: Boolean
+        get() = prefs.getBoolean("mailDarkHtmlBody", true)
+        set(v) = prefs.edit().putBoolean("mailDarkHtmlBody", v).apply()
+
     var peopleWatchHideUnknown: Boolean
         get() = prefs.getBoolean("peopleWatchHideUnknown", false)
         set(v) = prefs.edit().putBoolean("peopleWatchHideUnknown", v).apply()

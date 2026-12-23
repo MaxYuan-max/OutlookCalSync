@@ -59,6 +59,46 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".MailActivity"
+            android:exported="true"
+            android:icon="@drawable/ic_outlook_mail"
+            android:label="Outlook Mail"
+            android:launchMode="singleTop"
+            android:taskAffinity="com.maxyuan.outlookcalsync.mail"
+            android:theme="@style/PeopleWatchTheme"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".MailDetailActivity"
+            android:exported="false"
+            android:theme="@style/PeopleWatchTheme" />
+
+        <activity
+            android:name=".MailFolderPickerActivity"
+            android:exported="false"
+            android:theme="@style/PeopleWatchTheme"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
+
+        <receiver
+            android:name=".MailNotificationActionReceiver"
+            android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <receiver
             android:name=".BootReceiver"
             android:exported="false">

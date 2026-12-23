@@ -54,18 +54,28 @@ class GraphClient(
 ) {
 
     /** Exchanges the stored refresh token; persists the rotated one if the server returns it. */
-    fun accessToken(): String {
+    fun accessToken(scope: String = CALENDAR_SCOPE, forceRefresh: Boolean = false): String {
         val tenant = store.tenantId
         val client = store.clientId
         val rt = store.refreshToken
         if (tenant.isEmpty() || client.isEmpty() || rt.isEmpty()) {
             throw GraphException("Tenant ID / Client ID / refresh token 未填写完整", needsUser = true)
         }
+        val cacheKey = "$tenant|$client|$scope"
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            synchronized(tokenCacheLock) {
+                val cached = tokenCache[cacheKey]
+                if (cached != null && now < cached.expiresAtMillis) {
+                    return cached.token
+                }
+            }
+        }
         val body = form(
             "client_id" to client,
             "grant_type" to "refresh_token",
             "refresh_token" to rt,
-            "scope" to "https://graph.microsoft.com/Calendars.Read offline_access",
+            "scope" to scope,
         )
         val resp = request(
             "https://login.microsoftonline.com/$tenant/oauth2/v2.0/token",
@@ -82,11 +92,152 @@ class GraphClient(
         }
         val rotated = json.optNonNullString("refresh_token").takeIf { it.isNotEmpty() }
         rotated?.let { store.refreshToken = it }
-        return json.getString("access_token")
+        val access = json.getString("access_token")
+        val expiresInSec = json.optLong("expires_in", 3600L).coerceAtLeast(180L)
+        synchronized(tokenCacheLock) {
+            tokenCache[cacheKey] = CachedAccessToken(access, System.currentTimeMillis() + (expiresInSec - 120L) * 1000L)
+        }
+        return access
     }
 
-    private companion object {
-        const val PAGE_SIZE = 50
+    private data class CachedAccessToken(val token: String, val expiresAtMillis: Long)
+
+    companion object {
+        const val CALENDAR_SCOPE = "https://graph.microsoft.com/Calendars.Read offline_access"
+        const val MAIL_SCOPE = "https://graph.microsoft.com/Mail.Read offline_access"
+        private const val PAGE_SIZE = 50
+        private const val MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+        private val tokenCacheLock = Any()
+        private val tokenCache = HashMap<String, CachedAccessToken>()
+
+        fun clearTokenCache() = synchronized(tokenCacheLock) { tokenCache.clear() }
+    }
+
+    internal fun fetchMailFolders(token: String): List<MailFolder> = listOutlookMailFolders { url ->
+        request(url, authToken = token)
+    }
+
+    internal fun fetchFolderMessages(
+        token: String,
+        folderId: String,
+        folderPath: String,
+        maxMessages: Int,
+        includeBody: Boolean,
+    ): List<FetchedMailMessage> = listOutlookFolderMessages(
+        folderId = folderId,
+        folderPath = folderPath,
+        maxMessages = maxMessages,
+        includeBody = includeBody,
+    ) { url ->
+        request(url, authToken = token)
+    }
+
+    internal fun fetchConversationMessages(
+        token: String,
+        conversationId: String,
+        folderLabelsById: Map<String, String>,
+        deletedItemsFolderId: String = "",
+        sentItemsFolderId: String = "",
+        preferredFolderIds: Set<String> = emptySet(),
+        preserveMessageId: String = "",
+    ): List<FetchedMailMessage> = listOutlookConversationMessages(
+        conversationId = conversationId,
+        folderLabelsById = folderLabelsById,
+        deletedItemsFolderId = deletedItemsFolderId,
+        sentItemsFolderId = sentItemsFolderId,
+        preferredFolderIds = preferredFolderIds,
+        preserveMessageId = preserveMessageId,
+    ) { url ->
+        request(url, authToken = token)
+    }
+
+    internal fun fetchWellKnownFolder(token: String, wellKnownName: String): Pair<String, String>? =
+        fetchWellKnownMailFolder(wellKnownName) { url ->
+            request(url, authToken = token)
+        }
+
+    internal fun fetchMessageBody(token: String, messageId: String): MailBody = fetchOutlookMessageBody(messageId) { url ->
+        request(url, authToken = token)
+    }
+
+    internal fun fetchMessageAttachments(token: String, messageId: String): List<MailAttachmentMeta> =
+        listOutlookMessageAttachments(messageId) { url ->
+            request(url, authToken = token)
+        }
+
+    internal fun downloadAttachmentBytes(token: String, messageId: String, attachmentId: String): ByteArray {
+        val url = "https://graph.microsoft.com/v1.0/me/messages/${encPath(messageId)}/attachments/${encPath(attachmentId)}/\$value"
+        var attempt = 0
+        while (true) {
+            checkCancelled()
+            val outcome = runCatching { downloadBytesOnce(url, token) }
+            val result = outcome.getOrNull()
+            val error = outcome.exceptionOrNull()
+            val retryable = if (result != null) RetryPolicy.isRetryableStatus(result.code)
+            else RetryPolicy.isRetryableError(error!!)
+            if (!retryable || attempt >= RetryPolicy.MAX_RETRIES_PER_REQUEST) {
+                if (error != null) throw error
+                val r = result!!
+                if (r.code != 200) {
+                    throw GraphException(
+                        "下载附件失败 (HTTP ${r.code}): ${failureDetail(HttpResult(r.code, r.errorBody, r.requestId))}",
+                        needsUser = r.code == 401 || r.code == 403,
+                        statusCode = r.code,
+                    )
+                }
+                return r.bytes
+            }
+            attempt++
+            val wait = RetryPolicy.delayMs(attempt, result?.retryAfterSeconds, Math.random())
+            checkCancelled()
+            Thread.sleep(wait)
+        }
+    }
+
+    private data class BinaryHttpResult(
+        val code: Int,
+        val bytes: ByteArray,
+        val errorBody: String,
+        val requestId: String,
+        val retryAfterSeconds: Long?,
+    )
+
+    private fun downloadBytesOnce(url: String, authToken: String): BinaryHttpResult {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "GET"
+            c.connectTimeout = 20_000
+            c.readTimeout = 45_000
+            c.setRequestProperty("Authorization", "Bearer $authToken")
+            c.connect()
+            val code = c.responseCode
+            val requestId = c.getHeaderField("request-id") ?: c.getHeaderField("x-ms-request-id")
+                ?: c.getHeaderField("client-request-id") ?: ""
+            val retryAfter = RetryPolicy.parseRetryAfter(c.getHeaderField("Retry-After"))
+            if (code in 200..299) {
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                c.inputStream.use { input ->
+                    while (true) {
+                        checkCancelled()
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_ATTACHMENT_BYTES) {
+                            throw GraphException("附件超过 25 MB，暂不支持直接下载", needsUser = false)
+                        }
+                        out.write(buf, 0, read)
+                    }
+                }
+                return BinaryHttpResult(code, out.toByteArray(), "", requestId, retryAfter)
+            } else {
+                val text = c.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                return BinaryHttpResult(code, ByteArray(0), text, requestId, retryAfter)
+            }
+        } finally {
+            c.disconnect()
+        }
     }
 
     /** 列出该账号下所有日历（含别人共享给你的）。只读，同一账号 scope 已覆盖。 */
@@ -254,8 +405,10 @@ class GraphClient(
 
 data class HttpResult(val code: Int, val body: String, val requestId: String, val retryAfterSeconds: Long? = null)
 
-private fun JSONObject.optNonNullString(name: String): String =
+internal fun JSONObject.optNonNullString(name: String): String =
     if (isNull(name)) "" else optString(name)
+
+internal fun encPath(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
 /** Graph 的 calendar 资源使用 name，而不是 displayName。按服务器返回的链接分页。 */
 internal fun listOutlookCalendars(fetchPage: (String) -> HttpResult): List<OutlookCalendar> {

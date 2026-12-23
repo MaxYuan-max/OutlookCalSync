@@ -49,6 +49,19 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         // 老版本的任务没有标记，保守地按自动任务处理，防止升级后旧重试继续运行。
         val automatic = inputData.getBoolean(AUTOMATIC, true)
         val fromWatchdog = inputData.getBoolean(WATCHDOG, false)
+        val mailOnly = inputData.getBoolean(MAIL_ONLY, false)
+        if (mailOnly) {
+            return when (
+                executeMailOnlySync(
+                    appContext = applicationContext,
+                    isStoppedCheck = { isStopped },
+                )
+            ) {
+                SyncOutcome.SUCCESS, SyncOutcome.SKIPPED -> Result.success()
+                SyncOutcome.RETRY -> Result.retry()
+                SyncOutcome.FAILURE -> Result.failure()
+            }
+        }
         return when (
             executeSync(
                 appContext = applicationContext,
@@ -71,13 +84,35 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         private val selectionLock = Any()
         private const val PERIODIC = "outlook_periodic"
         private const val ONCE = "outlook_once"
+        private const val MAIL_ONCE = "outlook_mail_once"
         private const val AUTO_ONCE = "outlook_auto_once"
         private const val AUTOMATIC = "automatic"
         private const val WATCHDOG = "watchdog"
+        private const val MAIL_ONLY = "mail_only"
 
         private val net = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
         internal suspend fun <T> withSyncLock(block: suspend () -> T): T = syncLock.withLock { block() }
+
+        internal suspend fun executeMailOnlySync(
+            appContext: Context,
+            isStoppedCheck: () -> Boolean = { false },
+        ): SyncOutcome = withContext(Dispatchers.IO) {
+            val syncContext = currentCoroutineContext()
+            syncLock.withLock {
+                syncContext.ensureActive()
+                val store = SecureStore(appContext)
+                val checkCancelled = {
+                    syncContext.ensureActive()
+                    if (isStoppedCheck()) throw CancellationException("同步任务已取消")
+                }
+                val client = GraphClient(store, checkCancelled)
+                val summary = MailSyncEngine.syncSelectedFolders(appContext, store, client, checkCancelled)
+                if (!summary.attempted) SyncOutcome.SKIPPED
+                else if (summary.failureText == null || summary.succeededFolders > 0) SyncOutcome.SUCCESS
+                else SyncOutcome.FAILURE
+            }
+        }
 
         internal suspend fun executeSync(
             appContext: Context,
@@ -131,7 +166,9 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 val selection = resolveAndSaveSelection(store, calendars)
 
                 if (selection.selected.isEmpty()) {
-                    store.lastResult = "${now()} 未选择任何日历，未同步"
+                    val mailSummary = MailSyncEngine.syncSelectedFolders(appContext, store, client, checkCancelled)
+                    val mailText = mailSuffix(mailSummary)
+                    store.lastResult = "${now()} 未选择任何日历$mailText"
                     recordSuccess(appContext, store)
                     return SyncOutcome.SUCCESS
                 }
@@ -205,6 +242,9 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 store.secondaryCacheUpdatedAt = nextSnapshot.updatedAtMillis
                 PeopleWatchWidgetProvider.refreshAll(appContext)
 
+                val mailSummary = MailSyncEngine.syncSelectedFolders(appContext, store, client, checkCancelled)
+                val mailText = mailSuffix(mailSummary)
+
                 val filterText = if (skipped.isEmpty()) "" else
                     ", 已过滤 ${skipped.values.sum()} (拒绝 ${skipped["declined"] ?: 0}/外出 ${skipped["oof"] ?: 0}/" +
                         "空闲 ${skipped["free"] ?: 0}/时段 ${skipped["window"] ?: 0})"
@@ -215,20 +255,21 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                     val failSummary = failures.joinToString("; ") { it.message }
                     val needsUser = failures.any { it.needsUser }
                     store.lastResult = "${now()} 部分成功 (${succeededSources.size}/${selection.selected.size} 个日历): " +
-                        "主日历写入 ${primaryEvents.size} 条 (新增 ${s.added}/更新 ${s.updated}/删除 ${s.deleted}/无变化 ${s.unchanged})$filterText$secondaryText$cleanedText; " +
+                        "主日历写入 ${primaryEvents.size} 条 (新增 ${s.added}/更新 ${s.updated}/删除 ${s.deleted}/无变化 ${s.unchanged})$filterText$secondaryText$cleanedText$mailText; " +
                         "失败: $failSummary"
                     recordFailure(appContext, store, needsUser, failSummary)
                     return if (needsUser) SyncOutcome.FAILURE else retryIfEnabled(store)
                 }
                 val calPrefix = if (succeededSources.size > 1) "${succeededSources.size} 个日历, " else ""
                 store.lastResult = "${now()} 成功: ${calPrefix}主日历写入 ${primaryEvents.size} 条, 新增 ${s.added}, 更新 ${s.updated}, " +
-                    "删除 ${s.deleted}, 无变化 ${s.unchanged}$filterText$secondaryText$cleanedText"
+                    "删除 ${s.deleted}, 无变化 ${s.unchanged}$filterText$secondaryText$cleanedText$mailText"
                 recordSuccess(appContext, store)
                 SyncOutcome.SUCCESS
             } catch (e: CancellationException) {
                 store.lastResult = "${now()} 同步已取消"
                 throw e
             } catch (e: GraphException) {
+                if (e.statusCode == 401) GraphClient.clearTokenCache()
                 val msg = e.message ?: "未知错误"
                 store.lastResult = "${now()} 失败: $msg"
                 recordFailure(appContext, store, e.needsUser, msg)
@@ -262,6 +303,17 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             val (decision, next) = FailurePolicy.onFailure(store.failureState, needsUser, msg)
             store.failureState = next
             if (decision is Decision.Notify) Notifier.showFailure(appContext, needsUser, msg)
+        }
+
+        private fun mailSuffix(summary: MailSyncSummary): String {
+            if (!summary.attempted) return ""
+            return if (summary.failureText != null && summary.succeededFolders == 0) {
+                ", 邮件同步失败"
+            } else if (summary.failureText != null) {
+                ", 邮件部分成功 (${summary.succeededFolders}/${summary.totalFolders} 目录, ${summary.totalCached} 封)"
+            } else {
+                ", 邮件 ${summary.totalCached} 封 (未读 ${summary.unreadCount})"
+            }
         }
 
         private fun now() = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
@@ -327,6 +379,14 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 .setInputData(workDataOf(AUTOMATIC to false, WATCHDOG to false))
                 .build()
             WorkManager.getInstance(ctx).enqueueUniqueWork(ONCE, ExistingWorkPolicy.REPLACE, req)
+        }
+
+        fun syncMailNow(ctx: Context) {
+            val req = OneTimeWorkRequestBuilder<SyncWorker>()
+                .setConstraints(net)
+                .setInputData(workDataOf(AUTOMATIC to false, WATCHDOG to false, MAIL_ONLY to true))
+                .build()
+            WorkManager.getInstance(ctx).enqueueUniqueWork(MAIL_ONCE, ExistingWorkPolicy.REPLACE, req)
         }
 
         internal fun enqueueAutomaticOnce(ctx: Context) {
